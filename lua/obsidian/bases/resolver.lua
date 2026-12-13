@@ -1,3 +1,4 @@
+local vim_uri = require("obsidian.compat").uri
 local buffer = require "obsidian.bases.buffer"
 local definition = require "obsidian.bases.definition"
 local filetypes = require "obsidian.filetypes"
@@ -64,7 +65,7 @@ local function resolve_path(target, source_path, scope)
   if target == "" then
     return nil, "Base target is empty"
   end
-  target = vim.uri_decode(target)
+  target = vim_uri.decode(target)
   if not is_base(target) then
     target = target .. ".base"
   end

@@ -1,7 +1,11 @@
+local vim_uri = require("obsidian.compat").uri
 local Ref = require "obsidian.completion.sources.refs"
 local Tag = require "obsidian.completion.sources.tags"
 local NewNote = require "obsidian.completion.sources.new"
 local Footnote = require "obsidian.completion.sources.footnotes"
+local docs = require "obsidian.completion.docs"
+local Link = require "obsidian.link"
+local Section = require "obsidian.section"
 
 ---@class obsidian.completion.Request
 ---@field bufnr integer
@@ -14,7 +18,7 @@ local Footnote = require "obsidian.completion.sources.footnotes"
 ---@return obsidian.completion.Request
 local function build_request(params)
   local uri = params.textDocument.uri
-  local bufnr = vim.uri_to_bufnr(uri)
+  local bufnr = vim_uri.to_buf(uri)
 
   -- LSP position is 0-indexed line, 0-indexed character
   local line = params.position.line
@@ -74,9 +78,26 @@ local function partition_create_last(items)
   return rest
 end
 
+---@param items lsp.CompletionItem[]
+local function escape_table_pipes(items)
+  for _, item in ipairs(items) do
+    if item.textEdit then
+      item.textEdit.newText = Link._prepare_text(item.textEdit.newText, true)
+    end
+    if item.command and item.command.command == "obsidian.block_reference_new" then
+      local args = (item.command.arguments and item.command.arguments[1]) --[[@as obsidian.lsp.BlockReferenceArgs?]]
+      if args then
+        args.source_text = Link._prepare_text(args.source_text, true)
+      end
+    end
+  end
+end
+
 ---@param params lsp.CompletionParams
 ---@param callback fun(err: any, result: lsp.CompletionList)
 return function(params, callback, _)
+  docs.begin_request()
+
   local request = build_request(params)
 
   -- Collect results from up to 3 sources and merge before calling the LSP callback.
@@ -97,6 +118,9 @@ return function(params, callback, _)
     pending = pending - 1
     if pending == 0 then
       merged.items = partition_create_last(merged.items)
+      if Section._is_table_row(vim.api.nvim_buf_get_lines(request.bufnr, 0, -1, false), request.line) then
+        escape_table_pipes(merged.items)
+      end
       callback(nil, merged)
     end
   end

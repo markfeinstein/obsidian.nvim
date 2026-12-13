@@ -1,5 +1,7 @@
+local vim_uri = require("obsidian.compat").uri
 local fs_util = require "obsidian.util.fs"
 local attachment = require "obsidian.attachment"
+local filetypes = require "obsidian.filetypes"
 local link = require "obsidian.link"
 local api = require "obsidian.api"
 local picker_util = require "obsidian.picker.util"
@@ -32,10 +34,13 @@ end
 ---@return obsidian.picker.PreviewSpec
 local function preview_picker_entry(entry)
   local cache = require "obsidian.cache"
+  local data = entry.user_data or {}
+  if not data.missing and entry.filename then
+    return picker_util.preview_path(entry.filename)
+  end
+
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
-
-  local data = entry.user_data or {}
   if data.missing then
     local references = vim.deepcopy(data.references or {})
     table.sort(references, function(a, b)
@@ -62,8 +67,6 @@ local function preview_picker_entry(entry)
     end
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].filetype = "markdown"
-  elseif entry.filename then
-    return picker_util.preview_path(entry.filename)
   end
 
   return { buf = buf }
@@ -78,7 +81,7 @@ end
 ---@param target string
 ---@return string
 local function normalize_link_target(target)
-  target = vim.uri_decode(target):gsub("\\", "/")
+  target = vim_uri.decode(target):gsub("\\", "/")
   while vim.startswith(target, "./") do
     target = target:sub(3)
   end
@@ -89,9 +92,10 @@ end
 ---@param lookup table<string, boolean>
 local function add_lookup_path(path, lookup)
   local cache = require "obsidian.cache"
-  local path_no_ext = path:gsub("%.md$", "")
   local rel_path = cache.notes.rel_path(path)
-  local rel_path_no_ext = rel_path:gsub("%.md$", "")
+  local is_note = filetypes.kind(path) == "note"
+  local path_no_ext = is_note and path:gsub("%.[^./]+$", "") or path
+  local rel_path_no_ext = is_note and rel_path:gsub("%.[^./]+$", "") or rel_path
   local basename = vim.fn.fnamemodify(path, ":t")
   for _, key in ipairs {
     path,
@@ -110,7 +114,7 @@ end
 ---@param source_path string
 ---@return boolean
 local function target_exists(target, lookup, source_path)
-  local decoded = vim.uri_decode(target):gsub("\\", "/")
+  local decoded = vim_uri.decode(target):gsub("\\", "/")
   local candidates
   if vim.startswith(decoded, "./") or vim.startswith(decoded, "../") then
     local absolute = vim.fs.normalize(vim.fs.joinpath(vim.fs.dirname(source_path), decoded))
@@ -140,7 +144,7 @@ local function missing_entry_key(target, source_path, target_path, is_attachment
     return target_path:lower()
   end
 
-  local decoded = vim.uri_decode(target):gsub("\\", "/")
+  local decoded = vim_uri.decode(target):gsub("\\", "/")
   if vim.startswith(decoded, "./") or vim.startswith(decoded, "../") then
     return vim.fs.normalize(vim.fs.joinpath(vim.fs.dirname(source_path), decoded)):lower()
   end
@@ -239,7 +243,7 @@ M.find_unresolved_targets = function(opts)
               result = {
                 text = text,
                 path = target_path,
-                target = vim.uri_decode(target):gsub("\\", "/"),
+                target = vim_uri.decode(target):gsub("\\", "/"),
                 attachment = is_attachment,
                 references = { reference },
               }
@@ -300,12 +304,10 @@ M.find_files = function(opts)
     ---@type obsidian.picker.Entry[]
     local entries = {}
     local notes = cache.notes.all()
-    local attachments = cache.attachments.all()
 
     ---@param text string
     ---@param path string
     ---@param user_data obsidian.picker.EntryUserData
-    ---@return obsidian.picker.Entry?
     local function add_entry(text, path, user_data)
       if query_lower and not string.find(string.lower(text), query_lower, 1, true) then
         return
@@ -316,7 +318,6 @@ M.find_files = function(opts)
         user_data = user_data,
       }
       entries[#entries + 1] = entry
-      return entry
     end
 
     for path, note in pairs(notes) do
@@ -330,7 +331,7 @@ M.find_files = function(opts)
       end
     end
     if show_attachments then
-      for path in pairs(attachments) do
+      for path in pairs(cache.attachments.all()) do
         if fs_util.is_subpath(path, dir) then
           add_entry(cache.attachments.rel_path(path), path, entry_user_data(true, false))
         end
@@ -402,7 +403,7 @@ M.find_files = function(opts)
             local location = data.target or cache.notes.rel_path(path):gsub("%.md$", "")
             api.create_new_note(location, function(locations)
               if locations and locations[1] then
-                api.open_note(vim.uri_to_fname(locations[1].uri))
+                api.open_note(vim_uri.to_fname(locations[1].uri))
               end
             end, {
               references = data.references,

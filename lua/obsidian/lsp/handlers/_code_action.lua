@@ -1,3 +1,6 @@
+local vim_uri = require("obsidian.compat").uri
+local commands = require "obsidian.lsp.commands"
+
 ---@class obsidian.lsp.CodeActionData
 ---@field title string|fun(note: obsidian.Note): string
 ---@field cond fun(note: obsidian.Note, params: lsp.CodeActionParams?): boolean
@@ -8,6 +11,16 @@
 
 ---@type table<string, obsidian.lsp.CodeAction>
 local code_actions = {}
+---@type table<string, fun()>
+local unregister_commands = {}
+
+local function unregister(name)
+  local cleanup = unregister_commands[name]
+  if cleanup then
+    cleanup()
+    unregister_commands[name] = nil
+  end
+end
 
 ---@class obsidian.lsp.CodeActionOpts
 ---@field name string unique name
@@ -38,10 +51,9 @@ local add = function(opts)
     },
   }
 
+  unregister(opts.name)
   if opts.fn then
-    vim.lsp.commands["obsidian." .. opts.name] = vim.schedule_wrap(function(params)
-      opts.fn(unpack(params.arguments or {}))
-    end)
+    unregister_commands[opts.name] = commands.register(opts.name, opts.fn)
   end
   code_actions[opts.name] = action
 end
@@ -54,7 +66,7 @@ local function resolve_position(params)
   if not params then
     return nil, nil
   end
-  return vim.uri_to_bufnr(params.textDocument.uri), params.range.start
+  return vim_uri.to_buf(params.textDocument.uri), params.range.start
 end
 
 local function in_visual()
@@ -89,14 +101,14 @@ local default_actions = {
   link = {
     title = "Link cursor text to an existing note",
     arguments = function(_, params)
-      return { params.range, vim.uri_to_bufnr(params.textDocument.uri) }
+      return { params.range, vim_uri.to_buf(params.textDocument.uri) }
     end,
   },
 
   link_new = {
     title = "Link cursor text to a new note",
     arguments = function(_, params)
-      return { params.range, vim.uri_to_bufnr(params.textDocument.uri) }
+      return { params.range, vim_uri.to_buf(params.textDocument.uri) }
     end,
   },
 
@@ -181,6 +193,7 @@ local default_actions = {
 ---@param name string
 local del = function(name)
   code_actions[name] = nil
+  unregister(name)
 end
 
 for name, opts in pairs(default_actions) do

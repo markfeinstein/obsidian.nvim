@@ -1,12 +1,13 @@
 --- TODO: make more declarative
 local completion = require "obsidian.completion.refs"
+local docs = require "obsidian.completion.docs"
 local util = require "obsidian.util"
 local fs_util = require "obsidian.util.fs"
-local compat = require "obsidian.compat"
 local link_parser = require "obsidian.link.parser"
 local header_parser = require "obsidian.parse.header"
 local block_ids = require "obsidian.parse.block_id"
 local api = require "obsidian.api"
+local is_note = require("obsidian.filetypes").is_note
 local search = require "obsidian.search"
 local cache = require "obsidian.cache"
 
@@ -182,15 +183,12 @@ local function make_block_completion_item(cc, range, placeholder, spec)
     label = spec.label,
     sortText = spec.sort_text,
     filterText = "[[" .. assert(cc.search, "block completion search is missing") .. " " .. spec.label,
-    documentation = {
-      kind = "markdown",
-      value = spec.note:display_info { label = spec.link, block = spec.block },
-    },
     kind = vim.lsp.protocol.CompletionItemKind.Reference,
     textEdit = {
       newText = spec.new_target and placeholder or spec.link,
       range = range,
     },
+    data = docs.register { note = spec.note, label = spec.link, block = spec.block },
   }
 
   local target = spec.new_target
@@ -235,7 +233,7 @@ local function include_loaded_notes(results, dir, note_opts, include_unmatched)
     if vim.api.nvim_buf_is_loaded(bufnr) then
       local path = vim.uv.fs_realpath(vim.fn.resolve(vim.api.nvim_buf_get_name(bufnr)))
       path = path and vim.fs.normalize(path)
-      if path and fs_util.is_subpath(path, tostring(dir)) and api.path_is_note(path) then
+      if path and fs_util.is_subpath(path, tostring(dir)) and is_note(path) then
         local idx = path_to_idx[path]
         if not idx or vim.bo[bufnr].modified then
           local note = Note.from_buffer(bufnr, note_opts)
@@ -395,7 +393,7 @@ local function cached_heading_notes(query)
   local path_to_anchors = {}
 
   for _, heading in ipairs(cache.notes.find_headings(query)) do
-    if api.path_is_note(heading.path) then
+    if is_note(heading.path) then
       local note = path_to_note[heading.path]
       local anchors = path_to_anchors[heading.path]
       if not note then
@@ -518,20 +516,18 @@ local function process_heading_search_results(cc, query, results)
         format = link_format,
       }
       local label = anchor.header .. " — " .. note:display_name()
-      items[#items + 1] = {
+      local item = {
         label = label,
         sortText = ("%08d:%08d"):format(note_idx, anchor.line),
         filterText = "[[##" .. query .. " " .. anchor.header .. " " .. note:display_name(),
-        documentation = {
-          kind = "markdown",
-          value = note:display_info { label = link, anchor = anchor },
-        },
         kind = vim.lsp.protocol.CompletionItemKind.Reference,
         textEdit = {
           newText = link,
           range = range,
         },
+        data = docs.register { note = note, label = link, anchor = anchor },
       }
+      items[#items + 1] = item
     end
   end
 
@@ -634,15 +630,6 @@ local function update_completion_options(cc, label, alt_label, matching_anchors,
         display_label = final_label
       end
       sort_text = final_label
-
-      documentation = {
-        kind = "markdown",
-        value = note:display_info {
-          label = new_text,
-          anchor = option.anchor,
-          block = option.block,
-        },
-      }
     elseif option.anchor then
       -- In buffer anchor link.
       if Obsidian.opts.link.style == "wiki" then
@@ -718,6 +705,8 @@ local function update_completion_options(cc, label, alt_label, matching_anchors,
             sort_text = sort_text,
             documentation = documentation,
             note = note,
+            anchor = formatted_anchor,
+            block = option.block,
             disambiguated = true,
           }
         end
@@ -744,6 +733,8 @@ local function process_search_results(cc, results, additional_items)
   if not cc.search then
     return
   end
+  ---@cast cc.insert_start -nil
+  ---@cast cc.insert_end -nil
   local completion_items = {}
 
   for _, note in ipairs(results) do
@@ -761,7 +752,7 @@ local function process_search_results(cc, results, additional_items)
         aliases[#aliases + 1] = note.path.stem
       end
       vim.list_extend(aliases, note.aliases)
-      compat.list_unique(aliases)
+      vim.list.unique(aliases)
 
       for _, alias in ipairs(aliases) do
         update_completion_options(cc, alias, nil, matching_anchors, matching_blocks, note)
@@ -800,7 +791,20 @@ local function process_search_results(cc, results, additional_items)
     end
 
     new_text_seen[option.new_text] = true
-    table.insert(completion_items, {
+    ---@type lsp.Range
+    local textedit_range = {
+      ["start"] = {
+        line = cc.request.line,
+        character = cc.insert_start,
+      },
+      ["end"] = {
+        line = cc.request.line,
+        character = cc.insert_end,
+      },
+    }
+
+    ---@type lsp.CompletionItem
+    local item = {
       documentation = option.documentation,
       sortText = option.sort_text,
       filterText = completion.get_filter_text(filter_label),
@@ -808,18 +812,20 @@ local function process_search_results(cc, results, additional_items)
       kind = vim.lsp.protocol.CompletionItemKind.Reference,
       textEdit = {
         newText = option.new_text,
-        range = {
-          ["start"] = {
-            line = cc.request.line,
-            character = cc.insert_start,
-          },
-          ["end"] = {
-            line = cc.request.line,
-            character = cc.insert_end,
-          },
-        },
+        range = textedit_range,
       },
-    })
+    }
+
+    if option.note ~= nil then
+      item.data = docs.register {
+        note = option.note,
+        label = option.new_text,
+        anchor = option.anchor,
+        block = option.block,
+      }
+    end
+
+    completion_items[#completion_items + 1] = item
   end
 
   for _, item in ipairs(additional_items or {}) do

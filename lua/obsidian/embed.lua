@@ -60,7 +60,7 @@ end
 ---@param path string
 ---@return string
 local function extension(path)
-  return (path:match "%.([^./\\]+)$" or ""):lower()
+  return path:match "%.([^./\\]+)$" or ""
 end
 
 ---@param target string

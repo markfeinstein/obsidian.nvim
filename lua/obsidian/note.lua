@@ -8,17 +8,19 @@
 ---
 ---@toc
 
+local vim_uri = require("obsidian.compat").uri
 local Document = require "obsidian.parse.document"
 local Path = require "obsidian.path"
 local yaml = require "obsidian.yaml"
 local log = require "obsidian.log"
 local util = require "obsidian.util"
-local compat = require "obsidian.compat"
 local uri = require "obsidian.uri"
 local header_parser = require "obsidian.parse.header"
 local block_ids = require "obsidian.parse.block_id"
+local fs = require "obsidian.fs"
 local text_insertion = require "obsidian.util.text_insertion"
 local api = require "obsidian.api"
+local is_note = require("obsidian.filetypes").is_note
 local Frontmatter = require "obsidian.frontmatter"
 local search = require "obsidian.search"
 local ignore = require "obsidian.ignore"
@@ -75,7 +77,7 @@ end
 ---@field anchor_links table<string, obsidian.note.HeaderAnchor>|?
 ---@field blocks table<string, obsidian.note.Block>?
 ---@field block_candidates obsidian.Section[]|? paragraphs that can receive block identifiers.
----@field sections obsidian.Section[]|? document-ordered sections, the first one is always the preamble.
+---@field sections obsidian.Section[]|? document-ordered sections, the first one is always the preamble. Notes built from the cache carry heading-only sections (header, anchor, level) reconstructed from the cached headings.
 ---@field alt_alias string|?
 ---@field bufnr integer|?
 ---@field template string|? Template name carried by the note. Used as the default `template` for `note:write` when no explicit value is passed.
@@ -229,15 +231,8 @@ local Note = {}
 ---@field offset_encoding? "utf-8"|"utf-16"|"utf-32" Offset encoding used when applying edits directly. Defaults to `"utf-8"`.
 
 local load_contents = function(note)
-  local contents = {}
-  local path = tostring(rawget(note, "path"))
-  if not path or not vim.uv.fs_stat(path) then
-    return {}
-  end
-  for line in io.lines(path) do
-    table.insert(contents, line)
-  end
-  return contents
+  local path = rawget(note, "path")
+  return path and fs.read_lines(path) or {}
 end
 
 local function coerce(v)
@@ -579,7 +574,7 @@ Note._resolve_id_path = function(opts, prompt_invalid_filename)
       local bufpath = bufname ~= "" and Path.new(bufname):resolve() or nil
       local cwd = Path.new(vim.fn.getcwd(0, 0)):resolve()
 
-      if bufpath ~= nil and api.path_is_note(bufpath, workspace) then
+      if bufpath ~= nil and is_note(bufpath, workspace) then
         if not is_in_daily_notes(bufpath) then
           base_dir = assert(bufpath:parent())
         end
@@ -697,7 +692,12 @@ end
 
 --- Get markdown display info about the note.
 ---
----@param opts { label: string|?, anchor: obsidian.note.HeaderAnchor|?, block: obsidian.note.Block|? }|?
+---@param opts {
+---   label: string|?,
+---   anchor: obsidian.note.HeaderAnchor|?,
+---   block: obsidian.note.Block|?,
+---   title: string|?,
+--- }|?
 ---
 ---@return string
 Note.display_info = function(self, opts)
@@ -715,7 +715,16 @@ Note.display_info = function(self, opts)
     info[#info + 1] = ("**path:** `%s`"):format(self.path)
   end
 
-  info[#info + 1] = ("**id:** `%s`"):format(self.id)
+  if opts.title ~= nil then
+    local title = vim.trim(opts.title)
+    if title ~= "" then
+      info[#info + 1] = ("**title:** %s"):format(title)
+    end
+  end
+
+  if self.id ~= nil then
+    info[#info + 1] = ("**id:** `%s`"):format(self.id)
+  end
 
   if #self.aliases > 0 then
     info[#info + 1] = ("**aliases:** '%s'"):format(table.concat(self.aliases, "', '"))
@@ -762,7 +771,7 @@ end
 ---@return string?
 Note.uri = function(self)
   assert(self.path, "getting uri for note without path")
-  return vim.uri_from_fname(tostring(self.path))
+  return vim_uri.from_fname(tostring(self.path))
 end
 
 ---@param opts { block: string|?, anchor: string|?, range: lsp.Range|obsidian.Range|? }|?
@@ -836,7 +845,7 @@ Note.reference_ids = function(self, opts)
     ref_ids = vim.tbl_map(string.lower, ref_ids)
   end
 
-  compat.list_unique(ref_ids)
+  vim.list.unique(ref_ids)
   return ref_ids
 end
 
@@ -862,7 +871,7 @@ Note.get_reference_paths = function(self, opts)
     table.insert(raw_refs, no_suffix_relpath)
   end
 
-  compat.list_unique(raw_refs)
+  vim.list.unique(raw_refs)
 
   if opts.urlencode == true then
     local refs = {}
@@ -870,7 +879,7 @@ Note.get_reference_paths = function(self, opts)
     for _, raw_ref in ipairs(raw_refs) do
       vim.list_extend(
         refs,
-        compat.list_unique {
+        vim.list.unique {
           raw_ref,
           uri.encode(raw_ref),
           uri.encode(raw_ref, { keep_path_sep = true }),
@@ -970,9 +979,10 @@ end
 ---@return obsidian.Note
 Note.from_file = function(path, opts)
   path = tostring(Path.new(path):resolve { strict = true })
-  local file = assert(io.open(path, "r"), "failed to open file")
-  local note = Note.from_lines(file:lines(), path, opts)
-  file:close()
+  local max_lines = opts and opts.max_lines or DEFAULT_MAX_LINES
+  -- Match from_lines(), which checks the limit after consuming a line.
+  local lines = assert(fs.read_lines(path, math.max(1, max_lines + 1)))
+  local note = Note.from_lines(lines, path, opts)
   return note
 end
 
@@ -990,6 +1000,21 @@ Note.from_cache = function(path, row)
   metadata.tags = metadata.tags or vim.deepcopy(row.tags or {})
   local note = Note.new(nil, nil, nil, path)
   note.metadata = metadata
+  if row.headings then
+    -- Reconstruct heading-only sections from the cached headings so the first
+    -- H1 is available without reading the note from disk. The other section
+    -- fields (ranges, parents) are not part of the cache rows.
+    local sections = {}
+    for _, heading in ipairs(row.headings) do
+      sections[#sections + 1] = {
+        header = heading.header,
+        anchor = heading.anchor,
+        level = heading.level,
+        heading_range = { start_row = heading.line - 1 },
+      }
+    end
+    note.sections = sections
+  end
   return note
 end
 
@@ -1374,21 +1399,9 @@ Note.save = function(self, opts)
     source_lines = vim.api.nvim_buf_get_lines(source_bufnr, 0, -1, false)
     has_trailing_newline = vim.bo[source_bufnr].endofline
   elseif self.path:is_file() then
-    -- Check if the file ends with a newline.
-    local file = io.open(tostring(self.path), "rb")
-    if file then
-      local size = file:seek "end"
-      if size and size > 0 then
-        file:seek("end", -1)
-        local last_char = file:read(1)
-        has_trailing_newline = (last_char == "\n")
-      end
-      file:close()
-    end
-
-    for line in io.lines(tostring(self.path)) do
-      source_lines[#source_lines + 1] = line:gsub("\r$", "")
-    end
+    local lines, err, endofline = fs.read_lines(self.path)
+    source_lines = assert(lines, err)
+    has_trailing_newline = #source_lines == 0 or endofline == true
   end
 
   if source_bufnr or self.path:is_file() then
@@ -1443,7 +1456,7 @@ Note.save = function(self, opts)
   if has_trailing_newline then
     file_content = file_content .. "\n"
   end
-  util.write_file(tostring(save_path), file_content)
+  fs.write_file(tostring(save_path), file_content)
 
   if source_bufnr then
     local current_lines = vim.api.nvim_buf_get_lines(source_bufnr, 0, -1, false)

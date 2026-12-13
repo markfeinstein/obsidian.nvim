@@ -1,3 +1,4 @@
+local vim_uri = require("obsidian.compat").uri
 local buffer = require "obsidian.bases.buffer"
 local cache_note = require "obsidian.cache.note"
 local filetypes = require "obsidian.filetypes"
@@ -185,7 +186,7 @@ local function target_candidates(target, source_rel, kind)
   if target == "" or not is_internal_target(target) then
     return {}
   end
-  local ok, decoded = pcall(vim.uri_decode, target)
+  local ok, decoded = pcall(vim_uri.decode, target)
   target = (ok and decoded or target):gsub("\\", "/"):gsub("[#%^].*$", "")
   local candidates = {}
   local function add(value, exact)

@@ -1,8 +1,9 @@
+local vim_uri = require("obsidian.compat").uri
 local api = require("obsidian").api
 
 local function file_location(path)
   return {
-    uri = vim.uri_from_fname(path),
+    uri = vim_uri.from_fname(path),
     range = {
       start = { line = 0, character = 0 },
       ["end"] = { line = 0, character = 0 },
@@ -13,7 +14,7 @@ end
 ---@param params lsp.DefinitionParams
 ---@param handler fun(_:any, locations: lsp.Location[])
 return function(params, handler)
-  local bufnr = vim.uri_to_bufnr(params.textDocument.uri)
+  local bufnr = vim_uri.to_buf(params.textDocument.uri)
   local inline_path = require("obsidian.bases.inline").definition_path(bufnr, params.position)
   if inline_path then
     return handler(nil, { file_location(inline_path) })

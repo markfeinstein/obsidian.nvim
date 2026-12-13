@@ -1,3 +1,4 @@
+local vim_uri = require("obsidian.compat").uri
 local actions = require("obsidian.lsp.handlers._code_action").actions
 
 ---@param title string|fun(note: obsidian.Note): string
@@ -24,7 +25,7 @@ local function get_commands_by_context(code_actions, note, params)
       if data.arguments then
         command.arguments = data.arguments(note, params)
       end
-      out[#out + 1] = vim.tbl_extend("force", code_action, { title = title, command = command })
+      out[#out + 1] = { title = title, command = command }
     end
   end
   return out
@@ -32,7 +33,7 @@ end
 
 ---@param params lsp.CodeActionParams
 return function(params, handler)
-  local buf = vim.uri_to_bufnr(params.textDocument.uri)
+  local buf = vim_uri.to_buf(params.textDocument.uri)
   local note = require("obsidian.note").from_buffer(buf)
   local res = get_commands_by_context(actions, note, params)
   handler(nil, res)

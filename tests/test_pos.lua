@@ -43,13 +43,10 @@ T["converts Unicode positions using explicit source lines and encoding"] = funct
 end
 
 T["attaches the supplied buffer only at the Neovim boundary"] = function()
-  if not vim.pos then
-    return
-  end
   local buf = vim.api.nvim_create_buf(false, true)
-  local pos = Pos.new(0, 0)
+  local pos = Pos.new(3, 2)
   local bound = Pos.to_vim(pos, buf)
-  eq({ bound.buf, bound.row, bound.col }, { buf, 0, 0 })
+  eq({ bound.buf, bound.row, bound.col }, { buf, 3, 2 })
   eq(pos.buf, nil)
   vim.api.nvim_buf_delete(buf, { force = true })
 end

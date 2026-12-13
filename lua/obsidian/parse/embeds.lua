@@ -1,3 +1,5 @@
+local vim_uri = require("obsidian.compat").uri
+
 local M = {}
 
 ---@class obsidian.parse.embeds.Match
@@ -13,7 +15,7 @@ local function clean_markdown_target(body)
   body = vim.trim(body)
   body = body:match "^<(.+)>$" or body
   body = body:match "^(%S+)%s+['\"].-['\"]$" or body
-  return vim.uri_decode(body:gsub("\\ ", " "))
+  return vim_uri.decode(body:gsub("\\ ", " "))
 end
 
 ---@param line string

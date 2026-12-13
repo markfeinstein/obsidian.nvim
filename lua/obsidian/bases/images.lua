@@ -1,3 +1,4 @@
+local vim_uri = require("obsidian.compat").uri
 local query = require "obsidian.bases.query"
 local all_files = require "obsidian.index.files"
 local Path = require "obsidian.path"
@@ -35,7 +36,7 @@ local function target(value)
       value = markdown
     end
   end
-  return vim.uri_decode(value), nil
+  return vim_uri.decode(value), nil
 end
 
 ---@param row table

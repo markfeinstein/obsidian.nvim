@@ -9,7 +9,7 @@ local function run_completion(line, character)
       [[
         local handler = require "obsidian.lsp.handlers.completion"
         handler({
-          textDocument = { uri = vim.uri_from_bufnr(0) },
+          textDocument = { uri = require("obsidian.compat").uri.from_buf(0) },
           position = { line = %d, character = %d },
         }, function(_, res)
           done(res)
@@ -27,9 +27,26 @@ local function accept_completion(item)
     local item = %s
     vim.lsp.util.apply_text_edits({ item.textEdit }, vim.api.nvim_get_current_buf(), "utf-8")
     if item.command then
-      require("obsidian.actions").block_reference_new(unpack(item.command.arguments))
+      local err = require("obsidian.lsp.commands").execute(item.command)
+      assert(not err, err and err.message)
     end
   ]]):format(vim.inspect(item)))
+end
+
+local function run_resolve(item)
+  return h.child_await(
+    child,
+    string.format(
+      [[
+        local handler = require "obsidian.lsp.handlers.completion_resolve"
+        handler(%s, function(_, res)
+          done(res)
+        end)
+      ]],
+      vim.inspect(item)
+    ),
+    { desc = "resolve response", timeout = 2000 }
+  )
 end
 
 T["refs"] = MiniTest.new_set()
@@ -240,15 +257,14 @@ T["completion"]["offers create item for unresolved footnote"] = function()
   eq({ 1, 10 }, create_item.command.arguments[3])
   eq(nil, create_item.documentation)
 
-  -- Executing the action should prompt for content, insert the definition, and restore the accepted ref cursor.
-  child.api.nvim_buf_set_lines(0, 0, 1, false, { "claim[^new]" })
+  -- Accepting the item should prompt, insert the definition, and restore the accepted ref cursor.
   child.api.nvim_win_set_cursor(0, { 1, 7 })
   child.lua [[
     vim.fn.input = function()
       return "the new footnote"
     end
-    require("obsidian.actions").footnote_new("new", vim.api.nvim_get_current_buf(), { 1, 10 })
   ]]
+  accept_completion(create_item)
   local lines = child.api.nvim_buf_get_lines(0, 0, -1, false)
   eq("[^new]: the new footnote", lines[#lines])
   eq({ 1, 11 }, child.api.nvim_win_get_cursor(0))
@@ -285,6 +301,27 @@ Target note content
   eq(true, found)
 end
 
+T["completion"]["escapes the alias pipe inside a table row"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "| a | b |\n| - | - |\n| [[ta | 1 |",
+    ["target.md"] = "---\nid: target\naliases:\n  - Target alias\n---\nTarget note content\n",
+  })
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 3, 6 })
+
+  local result = run_completion(2, 6)
+  local escaped = vim.tbl_filter(function(item)
+    return item.textEdit and item.textEdit.newText:find("\\|", 1, true) ~= nil
+  end, result.items or {})
+  eq(true, #escaped > 0)
+  for _, item in ipairs(result.items or {}) do
+    if item.textEdit then
+      eq(nil, item.textEdit.newText:gsub("\\|", ""):find("|", 1, true))
+    end
+  end
+end
+
 T["completion"]["returns all cached note references for client-side fuzzy filtering"] = function()
   child.fn.mkdir(tostring(child.Obsidian.dir / "templates"), "p")
   h.mock_vault_contents(child.Obsidian.dir, {
@@ -295,6 +332,8 @@ id: cached-id
 aliases:
   - Friendly Target
 ---
+# Cached Note Title
+
 Cached note content
 ]==],
     ["unrelated.md"] = "Unrelated note content",
@@ -318,6 +357,12 @@ Cached note content
   end)
   assert(path_item, "cached filename candidate was missing")
   eq("[[test-document", path_item.filterText)
+
+  -- The cached headings give the title without reading the note from disk.
+  local resolved = run_resolve(path_item)
+  eq(true, resolved.documentation.value:find("**title:** Cached Note Title", 1, true) ~= nil)
+  eq(true, resolved.documentation.value:find("**id:** `cached-id`", 1, true) ~= nil)
+
   assert(
     vim.iter(result.items or {}):any(function(candidate)
       return candidate.textEdit and candidate.textEdit.newText == "[[test-document|cached-id]]"
@@ -394,12 +439,12 @@ T["completion"]["cached note references include unresolved targets"] = function(
   child.api.nvim_win_set_cursor(0, { 1, 4 })
   result = run_completion(0, 4)
 
-  assert(
-    vim.iter(result.items or {}):any(function(candidate)
-      return candidate.label == "[[GCP]]"
-    end),
-    "created note was missing from cached completion"
-  )
+  local resolved = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[GCP]]"
+  end)
+  assert(resolved, "created note was missing from cached completion")
+  eq(nil, resolved.documentation)
+  assert(run_resolve(resolved).documentation.value:find("**title:** GCP", 1, true))
   assert(not vim.iter(result.items or {}):any(function(candidate)
     return candidate.label == "[[GCP]] (unresolved)"
   end), "resolved target remained in unresolved completion cache")
@@ -456,6 +501,203 @@ T["completion"]["cached note references use unsaved loaded metadata"] = function
   end), "stale cached alias was offered for a modified buffer")
 end
 
+T["completion"]["documentation resolves lazily through completionItem/resolve"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "[[ta",
+    ["target.md"] = [==[
+---
+id: explicit-id
+title: My Target Note
+tags: []
+---
+Some content
+]==],
+  })
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+
+  local result = run_completion(0, 4)
+  local item = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+
+  -- Documentation is not resolved eagerly; the item only carries the payload
+  -- needed by completionItem/resolve.
+  eq(nil, item.documentation)
+  assert(item.data and item.data.obsidian_note_preview, "no resolve data on item")
+
+  local resolved = run_resolve(item)
+  eq("markdown", resolved.documentation.kind)
+  eq(true, resolved.documentation.value:find("**title:** My Target Note", 1, true) ~= nil)
+  eq(true, resolved.documentation.value:find("**id:** `explicit-id`", 1, true) ~= nil)
+end
+
+T["completion"]["documentation falls back to the first H1"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "[[ta",
+    ["target.md"] = [==[
+---
+tags: []
+---
+
+An intro paragraph before the heading.
+
+# Central Limit Theorem
+
+Body text
+]==],
+  })
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+
+  local result = run_completion(0, 4)
+  local item = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+  local resolved = run_resolve(item)
+  eq(true, resolved.documentation.value:find("**title:** Central Limit Theorem", 1, true) ~= nil)
+  -- The id derived from the filename is shown as before.
+  eq(true, resolved.documentation.value:find("**id:** `target`", 1, true) ~= nil)
+end
+
+T["completion"]["documentation omits title when note has none"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "[[ta",
+    ["target.md"] = [==[
+---
+tags: []
+---
+Visible intro line.
+]==],
+  })
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+
+  local result = run_completion(0, 4)
+  local item = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+  local resolved = run_resolve(item)
+  eq(nil, resolved.documentation.value:find("**title:**", 1, true))
+  eq(nil, resolved.documentation.value:find("**preview:**", 1, true))
+  eq(true, resolved.documentation.value:find("**path:**", 1, true) ~= nil)
+end
+
+T["completion"]["documentation truncates long titles"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "[[ta",
+    ["target.md"] = "# " .. string.rep("x", 100),
+  })
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+
+  local result = run_completion(0, 4)
+  local item = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+  local resolved = run_resolve(item)
+  local title = resolved.documentation.value:match "%*%*title:%*%* ([^\n]*)"
+  assert(title, "no title line in documentation")
+  eq(80, vim.fn.strchars(title))
+  eq(true, vim.endswith(title, "…"))
+end
+
+T["completion"]["resolves documentation through the LSP client"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["source.md"] = "[[ta",
+    ["target.md"] = "# Target Heading",
+  })
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "source.md"))
+  h.child_wait_for_lsp_client(child, "obsidian-ls")
+  eq(
+    true,
+    child.lua [[return vim.lsp.get_clients({ name = "obsidian-ls" })[1].server_capabilities.completionProvider.resolveProvider]]
+  )
+
+  local list = h.child_lsp_request(
+    child,
+    "obsidian-ls",
+    "textDocument/completion",
+    [[{
+    textDocument = { uri = require("obsidian.compat").uri.from_buf(0) },
+    position = { line = 0, character = 4 },
+  }]],
+    { desc = "completion via client" }
+  )
+
+  local item = vim.iter(list.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+
+  local resolved = h.child_lsp_request(child, "obsidian-ls", "completionItem/resolve", vim.inspect(item), {
+    desc = "resolve via client",
+  })
+  eq("markdown", resolved.documentation.kind)
+  eq(true, resolved.documentation.value:find("**title:** Target Heading", 1, true) ~= nil)
+end
+
+T["completion"]["note_preview resolver overrides documentation"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "[[ta",
+    ["target.md"] = "# Target Heading",
+  })
+
+  child.lua [[
+    Obsidian.opts.resolvers.note_preview = function(ctx, done)
+      done("custom preview: " .. tostring(ctx.note.id) .. " (" .. ctx.scope .. ")")
+    end
+  ]]
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+
+  local result = run_completion(0, 4)
+  local item = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+  local resolved = run_resolve(item)
+  eq("custom preview: target (lsp.completion)", resolved.documentation.value)
+
+  child.lua [[Obsidian.opts.resolvers.note_preview = nil]]
+end
+
+T["completion"]["documentation falls back to builtin when resolver fails"] = function()
+  h.mock_vault_contents(child.Obsidian.dir, {
+    ["test.md"] = "[[ta",
+    ["target.md"] = "# Target Heading",
+  })
+
+  child.lua [[
+    Obsidian.opts.resolvers.note_preview = function(_, done)
+      done(nil, "100% broken")
+    end
+  ]]
+
+  child.cmd("edit " .. tostring(child.Obsidian.dir / "test.md"))
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+
+  local result = run_completion(0, 4)
+  local item = vim.iter(result.items or {}):find(function(candidate)
+    return candidate.label == "[[target]]"
+  end)
+  assert(item, "no completion item for target")
+  local resolved = run_resolve(item)
+  eq(true, resolved.documentation.value:find("**title:** Target Heading", 1, true) ~= nil)
+
+  child.lua [[Obsidian.opts.resolvers.note_preview = nil]]
+end
+
 T["completion"]["searches vault headings without cache"] = function()
   h.mock_vault_contents(child.Obsidian.dir, {
     ["source.md"] = "[[##api",
@@ -472,6 +714,9 @@ T["completion"]["searches vault headings without cache"] = function()
   end)
   assert(item, "no vault heading completion found")
   eq("[[target#HTTP API Guide]]", item.textEdit.newText)
+  local resolved = run_resolve(item)
+  eq("markdown", resolved.documentation.kind)
+  eq(true, resolved.documentation.value:find("**title:** HTTP API Guide", 1, true) ~= nil)
 end
 
 T["completion"]["searches normalized heading anchors without cache"] = function()
@@ -544,6 +789,11 @@ T["completion"]["disambiguates duplicate note basenames"] = function()
   for _, item in ipairs(result.items or {}) do
     if item.label == "Shared One — target" or item.label == "Shared Two — target" then
       links[#links + 1] = item.textEdit.newText
+      -- Documentation must stay resolvable through the disambiguation path.
+      local heading = item.label:match "^(.*) — target$"
+      local resolved = run_resolve(item)
+      eq("markdown", resolved.documentation.kind)
+      eq(true, resolved.documentation.value:find("**title:** " .. heading, 1, true) ~= nil)
     end
   end
   table.sort(links)
@@ -663,6 +913,10 @@ T["completion"]["preserves heading case in current-note wiki-link labels"] = fun
 
   assert(item, "no case-preserving current-note heading completion found")
   eq("[[#HTTP API Guide]]", item.label)
+  -- In-buffer anchor items keep their static inline documentation and are not
+  -- registered for lazy resolution.
+  eq(true, item.documentation ~= nil and item.documentation.value:find("[[#HTTP API Guide]]", 1, true) ~= nil)
+  eq(nil, item.data)
 end
 
 T["completion"]["preserves heading case in named-note wiki links"] = function()
@@ -795,7 +1049,7 @@ T["completion"]["coalesces overlapping vault block queries to the latest request
       local callbacks = 0
       local function params()
         return {
-          textDocument = { uri = vim.uri_from_bufnr(0) },
+          textDocument = { uri = require("obsidian.compat").uri.from_buf(0) },
           position = { line = 0, character = 7 },
         }
       end
@@ -891,7 +1145,7 @@ T["completion"]["keeps an unsaved source overlay after its watched-file event"] 
     require("obsidian.lsp.handlers.did_change_watched_files") {
       changes = {
         {
-          uri = vim.uri_from_fname(vim.api.nvim_buf_get_name(0)),
+          uri = require("obsidian.compat").uri.from_fname(vim.api.nvim_buf_get_name(0)),
           type = vim.lsp.protocol.FileChangeType.Changed,
         },
       },
@@ -932,7 +1186,7 @@ T["completion"]["refreshes only the changed note in the vault block index"] = fu
     vim.fn.writefile({ "Fresh changed block" }, changed)
     vim.fn.writefile({ "Unannounced disk block" }, tostring(Obsidian.dir / "untouched.md"))
     require("obsidian.lsp.handlers.did_change_watched_files") {
-      changes = { { uri = vim.uri_from_fname(changed), type = vim.lsp.protocol.FileChangeType.Changed } },
+      changes = { { uri = require("obsidian.compat").uri.from_fname(changed), type = vim.lsp.protocol.FileChangeType.Changed } },
     }
   ]]
 
@@ -1008,7 +1262,7 @@ T["completion"]["uses the indexed workspace ignore filters during incremental re
     local hidden = tostring(_G.primary_block_workspace.root / "ignored" / "hidden.md")
     vim.fn.writefile({ "Hidden refreshed block" }, hidden)
     require("obsidian.lsp.handlers.did_change_watched_files") {
-      changes = { { uri = vim.uri_from_fname(hidden), type = vim.lsp.protocol.FileChangeType.Changed } },
+      changes = { { uri = require("obsidian.compat").uri.from_fname(hidden), type = vim.lsp.protocol.FileChangeType.Changed } },
     }
     Workspace.set(_G.primary_block_workspace)
   ]]
@@ -1070,7 +1324,7 @@ T["completion"]["retains a saved buffer overlay until the vault index is invalid
     local target = tostring(Obsidian.dir / "target.md")
     vim.fn.writefile({ "External target block" }, target)
     require("obsidian.lsp.handlers.did_change_watched_files") {
-      changes = { { uri = vim.uri_from_fname(target), type = vim.lsp.protocol.FileChangeType.Changed } },
+      changes = { { uri = require("obsidian.compat").uri.from_fname(target), type = vim.lsp.protocol.FileChangeType.Changed } },
     }
   ]]
   child.api.nvim_buf_set_lines(0, 0, 1, false, { "[[^^external" })
@@ -1103,7 +1357,7 @@ T["completion"]["restarts a bare vault block warm-up invalidated while loading"]
           vim.fn.writefile({ "Fresh target block" }, target)
           require("obsidian.lsp.handlers.did_change_watched_files") {
             changes = {
-              { uri = vim.uri_from_fname(target), type = vim.lsp.protocol.FileChangeType.Changed },
+              { uri = require("obsidian.compat").uri.from_fname(target), type = vim.lsp.protocol.FileChangeType.Changed },
             },
           }
         end
@@ -1148,7 +1402,7 @@ T["completion"]["rebuilds a vault block index invalidated while loading"] = func
           vim.fn.writefile({ "Fresh external target" }, target_path)
           require("obsidian.lsp.handlers.did_change_watched_files") {
             changes = {
-              { uri = vim.uri_from_fname(target_path), type = vim.lsp.protocol.FileChangeType.Changed },
+              { uri = require("obsidian.compat").uri.from_fname(target_path), type = vim.lsp.protocol.FileChangeType.Changed },
             },
           }
           callback(results)
@@ -1191,7 +1445,7 @@ T["completion"]["keeps a newer vault block index build when a stale build finish
       local latest_response
       local function params()
         return {
-          textDocument = { uri = vim.uri_from_bufnr(0) },
+          textDocument = { uri = require("obsidian.compat").uri.from_buf(0) },
           position = { line = 0, character = 7 },
         }
       end
@@ -1205,7 +1459,7 @@ T["completion"]["keeps a newer vault block index build when a stale build finish
             watch_handler {
               changes = {
                 {
-                  uri = vim.uri_from_fname(tostring(Obsidian.dir / "target.md")),
+                  uri = require("obsidian.compat").uri.from_fname(tostring(Obsidian.dir / "target.md")),
                   type = vim.lsp.protocol.FileChangeType.Changed,
                 },
               },
@@ -1261,7 +1515,7 @@ T["completion"]["refreshes vault block candidates after note creation and deleti
     vim.fn.writefile({ "Beta created" }, created)
     vim.fn.writefile({ "Unannounced disk block" }, tostring(Obsidian.dir / "untouched.md"))
     require("obsidian.lsp.handlers.did_change_watched_files") {
-      changes = { { uri = vim.uri_from_fname(created), type = vim.lsp.protocol.FileChangeType.Created } },
+      changes = { { uri = require("obsidian.compat").uri.from_fname(created), type = vim.lsp.protocol.FileChangeType.Created } },
     }
   ]]
   child.api.nvim_buf_set_lines(0, 0, 1, false, { "[[^^beta" })
@@ -1288,7 +1542,7 @@ T["completion"]["refreshes vault block candidates after note creation and deleti
     local deleted = tostring(Obsidian.dir / "old.md")
     vim.fn.delete(deleted)
     require("obsidian.lsp.handlers.did_change_watched_files") {
-      changes = { { uri = vim.uri_from_fname(deleted), type = vim.lsp.protocol.FileChangeType.Deleted } },
+      changes = { { uri = require("obsidian.compat").uri.from_fname(deleted), type = vim.lsp.protocol.FileChangeType.Deleted } },
     }
   ]]
   child.api.nvim_buf_set_lines(0, 0, 1, false, { "[[^^alpha" })
@@ -1423,7 +1677,7 @@ end
 T["completion"]["searches and displays existing block IDs"] = function()
   h.mock_vault_contents(child.Obsidian.dir, {
     ["source.md"] = "[[^^quote-of-the-day",
-    ["target.md"] = "Unrelated content ^quote-of-the-day",
+    ["target.md"] = "# Target Title\n\nUnrelated content ^quote-of-the-day",
   })
 
   child.cmd("edit " .. tostring(child.Obsidian.dir / "source.md"))
@@ -1436,6 +1690,9 @@ T["completion"]["searches and displays existing block IDs"] = function()
   assert(item, "existing block ID was not searchable and visible")
   eq(nil, item.command)
   eq("[[target#^quote-of-the-day]]", item.textEdit.newText)
+  local resolved = run_resolve(item)
+  eq("markdown", resolved.documentation.kind)
+  eq(true, resolved.documentation.value:find("**title:** Target Title", 1, true) ~= nil)
 end
 
 T["completion"]["honors min chars for current-note block queries"] = function()
@@ -2159,6 +2416,12 @@ T["completion"]["new-note suggestions do not create notes while typing"] = funct
 
   assert(create_item, "no create item found")
   eq(0, child.lua_get "_G.obsidian_completion_create_count")
+  -- Create items resolve documentation too, with the "Create: ..." label and
+  -- no title (the note does not exist on disk yet).
+  local resolved = run_resolve(create_item)
+  eq("markdown", resolved.documentation.kind)
+  eq(true, resolved.documentation.value:find("Create: ", 1, true) ~= nil)
+  eq(nil, resolved.documentation.value:find("**title:**", 1, true))
 end
 
 T["completion"]["invalid partial filenames do not prompt during completion"] = function()
@@ -2300,7 +2563,7 @@ T["completion"]["create_new emits write_note command that writes file"] = functi
     [[
       local handler = require "obsidian.lsp.handlers.completion"
       handler({
-        textDocument = { uri = vim.uri_from_bufnr(0) },
+        textDocument = { uri = require("obsidian.compat").uri.from_buf(0) },
         position = { line = 0, character = 14 },
       }, function(_, res)
         vim.schedule(function()
@@ -2310,9 +2573,10 @@ T["completion"]["create_new emits write_note command that writes file"] = functi
             for _, item in ipairs((res or {}).items or {}) do
               if item.command and item.command.command == "obsidian.write_note" then
                 has_create = true
-                local note = item.command.arguments[1]
-                require("obsidian.actions").write_note(unpack(item.command.arguments))
-                note_path = tostring(note.path)
+                local command = vim.json.decode(vim.json.encode(item.command))
+                note_path = command.arguments[1].path.filename
+                local err = require("obsidian.lsp.commands").execute(command)
+                assert(not err, err and err.message)
                 break
               end
             end

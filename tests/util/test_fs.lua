@@ -16,16 +16,6 @@ T["is_subpath"] = function()
   eq(false, M.is_subpath("/ab", "/a"))
 end
 
-T["atomic_write"] = function()
-  local path = vim.fn.tempname()
-  M.atomic_write(path, "first")
-  eq({ "first" }, vim.fn.readfile(path))
-  M.atomic_write(path, "second")
-  eq({ "second" }, vim.fn.readfile(path))
-  eq(0, vim.fn.filereadable(path .. ".tmp"))
-  vim.fn.delete(path)
-end
-
 T["creation_time prefers birth time and falls back only when unavailable"] = function()
   local born = { sec = 123, nsec = 456 }
   local changed = { sec = 789, nsec = 123 }

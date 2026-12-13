@@ -110,12 +110,24 @@ T["represents implicit nulls with empty ranges"] = function()
 end
 
 T["retains blank lines and a single extent for literal block scalars"] = function()
-  local lines = { "body: |", "  first  ", "", "  # literal", "  last", "next: value" }
-  local value, _, elements = yaml.loads(lines)
-  eq(value, { body = "first  \n\n# literal\nlast", next = "value" })
-  expect_element(elements[1], { "body" }, value.body, Range.new(0, 6, 4, 6))
+  local key = "説明.part|name"
+  local lines = { key .. ": |", "  first  ", "", "  # literal", "  last", "next: value" }
+  local value, order, elements = yaml.loads(lines)
+  eq(value, { [key] = "first  \n\n# literal\nlast", next = "value" })
+  eq(order, { key, "next" })
+  expect_element(elements[1], { key }, value[key], Range.new(0, #key + 2, 4, 6))
   eq(source_text(lines, elements[1].range), "|\n  first  \n\n  # literal\n  last")
   eq(elements[2].path, { "next" })
+end
+
+T["keeps link collections and byte ranges under Unicode keys"] = function()
+  local lines = { [=[関連.links: ['[[Note]]', {}]]=] }
+  local value, _, elements = yaml.loads(lines)
+  local links = value["関連.links"]
+  eq({ "[[Note]]", {} }, links)
+  eq(false, vim.islist(links[2]))
+  eq({ "関連.links", 1 }, elements[1].path)
+  eq("'[[Note]]'", source_text(lines, elements[1].range))
 end
 
 T["merges plain multiline scalar occurrences"] = function()

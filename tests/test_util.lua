@@ -1,38 +1,31 @@
 local M = require "obsidian.util"
+local fs = require "obsidian.fs"
 local picker_util = require "obsidian.picker.util"
-local compat = require "obsidian.compat"
 local Path = require "obsidian.path"
 local new_set, eq = MiniTest.new_set, MiniTest.expect.equality
 
 local T = new_set()
 
-T["write_file"] = new_set {
-  parametrize = {
-    { "first\nsecond\n" },
-    { "first\r\nsecond\r\n" },
-    { "no trailing newline" },
-  },
-}
-
-T["write_file"]["preserves exact bytes without newline translation"] = function(contents)
-  local path = vim.fn.tempname()
-  M.write_file(path, contents)
-  local file = assert(io.open(path, "rb"), "written file must be readable")
-  local actual = file:read "*a"
-  file:close()
-  vim.fn.delete(path)
-  eq(contents, actual)
-end
-
 T["preview_path"] = new_set()
+
+T["preview_path"]["previews binary attachments containing NUL bytes"] = function()
+  local path = vim.fn.tempname() .. ".png"
+  fs.write_file(path, "header\0data\nsecond\0line\n")
+
+  local preview = picker_util.preview_path(path)
+  eq({ "header\0data", "second\0line" }, vim.api.nvim_buf_get_lines(preview.buf, 0, -1, false))
+
+  vim.api.nvim_buf_delete(preview.buf, { force = true })
+  vim.fn.delete(path)
+end
 
 T["preview_path"]["lists directory contents and marks folders"] = function()
   local dir = Path.temp { suffix = "-obsidian-preview" }
   dir:mkdir { parents = true }
   local folder = dir / "folder1"
   folder:mkdir()
-  M.write_file(tostring(dir / "file1.md"), "# file1")
-  M.write_file(tostring(dir / "file2.lua"), "return {}")
+  fs.write_file(tostring(dir / "file1.md"), "# file1")
+  fs.write_file(tostring(dir / "file2.lua"), "return {}")
 
   local preview = picker_util.preview_path(dir)
   eq({ "file1.md", "file2.lua", "folder1/" }, vim.api.nvim_buf_get_lines(preview.buf, 0, -1, false))
@@ -40,31 +33,6 @@ T["preview_path"]["lists directory contents and marks folders"] = function()
 
   vim.api.nvim_buf_delete(preview.buf, { force = true })
   vim.fn.delete(tostring(dir), "rf")
-end
-
-T["list_unique"] = new_set()
-
-T["list_unique"]["preserves order and mutates in place"] = function()
-  local values = { "hey", "hi", "hey", "hello", "hi" }
-  local result = compat.list_unique(values)
-
-  eq(true, result == values)
-  eq({ "hey", "hi", "hello" }, values)
-end
-
-T["list_unique"]["supports a key function"] = function()
-  local values = {
-    { id = 2, name = "second" },
-    { id = 1, name = "first" },
-    { id = 2, name = "duplicate" },
-  }
-
-  compat.list_unique(values, function(value)
-    return value.id
-  end)
-
-  eq({ values[1], values[2] }, values)
-  eq("second", values[1].name)
 end
 
 T["filename validation distinguishes filesystem and link restrictions"] = function()
