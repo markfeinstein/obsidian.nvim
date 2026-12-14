@@ -295,7 +295,11 @@ T["preserves scalar types"] = function()
     path = path,
     property = "active",
     expected = false,
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(priority.bufnr) },
+    revision = {
+      kind = "buffer",
+      bufnr = priority.bufnr,
+      changedtick = vim.api.nvim_buf_get_changedtick(priority.bufnr),
+    },
     input = "true",
   }
   eq(nil, err)
@@ -315,7 +319,7 @@ T["rejects stale revisions and mismatched expected values"] = function()
     path = path,
     property = "status",
     expected = "old",
-    revision = { kind = "buffer", changedtick = changedtick },
+    revision = { kind = "buffer", bufnr = bufnr, changedtick = changedtick },
     input = "new",
   }
   eq(nil, result)
@@ -325,7 +329,7 @@ T["rejects stale revisions and mismatched expected values"] = function()
     path = path,
     property = "status",
     expected = "different",
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(bufnr) },
+    revision = { kind = "buffer", bufnr = bufnr, changedtick = vim.api.nvim_buf_get_changedtick(bufnr) },
     input = "new",
   }
   eq(nil, result)
@@ -374,7 +378,11 @@ T["creates minimal frontmatter and infers scalar types"] = function()
     path = path,
     property = "active",
     expected = nil,
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(priority.bufnr) },
+    revision = {
+      kind = "buffer",
+      bufnr = priority.bufnr,
+      changedtick = vim.api.nvim_buf_get_changedtick(priority.bufnr),
+    },
     input = "true",
     insert_missing = true,
   }
@@ -404,7 +412,7 @@ T["uses declared types instead of value-shape inference"] = function()
     path = path,
     property = "active",
     expected = "false",
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(label.bufnr) },
+    revision = { kind = "buffer", bufnr = label.bufnr, changedtick = vim.api.nvim_buf_get_changedtick(label.bufnr) },
     input = "true",
     declared_type = "checkbox",
   }
@@ -553,7 +561,7 @@ T["inserts missing values using declared types"] = function()
     path = path,
     property = "title",
     expected = nil,
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(owners.bufnr) },
+    revision = { kind = "buffer", bufnr = owners.bufnr, changedtick = vim.api.nvim_buf_get_changedtick(owners.bufnr) },
     input = "true",
     insert_missing = true,
     declared_type = "text",
@@ -580,7 +588,7 @@ T["edits link and date scalars with type-aware validation"] = function()
     path = path,
     property = "due",
     expected = "2026-01-02",
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(project.bufnr) },
+    revision = { kind = "buffer", bufnr = project.bufnr, changedtick = vim.api.nvim_buf_get_changedtick(project.bufnr) },
     input = "2026-02-30",
   }
   eq(nil, result)
@@ -590,7 +598,7 @@ T["edits link and date scalars with type-aware validation"] = function()
     path = path,
     property = "due",
     expected = "2026-01-02",
-    revision = { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(project.bufnr) },
+    revision = { kind = "buffer", bufnr = project.bufnr, changedtick = vim.api.nvim_buf_get_changedtick(project.bufnr) },
     input = "2028-02-29",
   }
   eq(nil, err)
@@ -680,7 +688,7 @@ for _, case in ipairs {
         path = path,
         property = "status",
         expected = "old",
-        revision = modified and { kind = "buffer", changedtick = tick } or disk_revision(path),
+        revision = modified and { kind = "buffer", bufnr = bufnr, changedtick = tick } or disk_revision(path),
         input = "new",
       }
       eq(nil, result)
@@ -716,7 +724,7 @@ for _, case in ipairs {
       local result, err = edit.apply {
         path = path,
         property = "owner",
-        revision = modified and { kind = "buffer", changedtick = tick } or disk_revision(path),
+        revision = modified and { kind = "buffer", bufnr = bufnr, changedtick = tick } or disk_revision(path),
         input = "Ada",
         insert_missing = true,
       }

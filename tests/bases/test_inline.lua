@@ -215,17 +215,14 @@ T["a reused linked query evaluates the latest definition with an identical revis
   local files = open_queue "![[Queue.base]]"
   local path = files["Queue.base"]
   local function replace(direction)
-    vim.fn.writefile(
-      {
-        "filters: 'status != null'",
-        "views:",
-        "  - type: table",
-        "    name: Queue",
-        "    order: [file.name, status]",
-        "    sort: [{property: status, direction: " .. direction .. "}]",
-      },
-      path
-    )
+    vim.fn.writefile({
+      "filters: 'status != null'",
+      "views:",
+      "  - type: table",
+      "    name: Queue",
+      "    order: [file.name, status]",
+      "    sort: [{property: status, direction: " .. direction .. "}]",
+    }, path)
     assert(vim.uv.fs_utime(path, 1700000000, 1700000000))
     child.lua [[item = inline.at_cursor(); inline.refresh(0)]]
     h.child_wait(child, [[return not item.refreshing and item.result.status == "ready"]])
@@ -460,6 +457,44 @@ vim.ui.input = function(_, submit) prompted = true; submit("changed") end
   child.type_keys "e"
   eq(vim.NIL, child.lua_get "prompted")
   eq(false, child.lua_get "vim.bo[state.buf].modified")
+end
+
+T["e refuses a replacement overlay with the same path, property and changedtick"] = function()
+  local files = open_queue "![[Queue.base]]"
+  child.lua(
+    [[
+    item = inline.at_cursor()
+    path = ...
+    function overlay(body)
+      local buf = vim.fn.bufadd(path)
+      vim.fn.bufload(buf)
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, {body})
+      return buf
+    end
+    first = overlay("first unsaved body")
+    vim.ui.input = function(_, submit) pending = submit end
+    inline.refresh(0)
+  ]],
+    { files["A.md"] }
+  )
+  h.child_wait(
+    child,
+    [[return not item.refreshing and vim.tbl_contains(item.result.rows, function(row)
+    return row.file.path == "A.md" and row.revision.kind == "buffer"
+  end, {predicate = true})]]
+  )
+  child.type_keys("<CR>", "$", "e")
+  child.lua [[
+    local tick = vim.api.nvim_buf_get_changedtick(first)
+    vim.api.nvim_buf_delete(first, {force = true})
+    second = overlay("replacement body")
+    assert(second ~= first and vim.api.nvim_buf_get_changedtick(second) == tick)
+    pending("changed")
+  ]]
+  eq(
+    { "---", "status: new", "---", "replacement body" },
+    child.lua_get "vim.api.nvim_buf_get_lines(second, 0, -1, false)"
+  )
 end
 
 T["e refuses a stale prompt after an unreported definition edit or newer target buffer edit"] = function()

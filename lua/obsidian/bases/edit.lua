@@ -100,7 +100,7 @@ local function load_target(path, revision)
     if not bufnr or not vim.api.nvim_buf_is_loaded(bufnr) then
       return nil, "the source buffer is no longer loaded"
     end
-    if vim.api.nvim_buf_get_changedtick(bufnr) ~= revision.changedtick then
+    if bufnr ~= revision.bufnr or vim.api.nvim_buf_get_changedtick(bufnr) ~= revision.changedtick then
       return nil, "the note changed after this result was evaluated"
     end
     return bufnr, nil

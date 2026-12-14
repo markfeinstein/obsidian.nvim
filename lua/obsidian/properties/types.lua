@@ -69,7 +69,7 @@ local function revision(path, vault)
   end
   local bufnr = find_buffer(path)
   if bufnr and vim.bo[bufnr].modified then
-    return { kind = "buffer", changedtick = vim.api.nvim_buf_get_changedtick(bufnr) }
+    return { kind = "buffer", bufnr = bufnr, changedtick = vim.api.nvim_buf_get_changedtick(bufnr) }
   end
   local stat = vim.uv.fs_stat(path)
   if not stat or stat.type ~= "file" then

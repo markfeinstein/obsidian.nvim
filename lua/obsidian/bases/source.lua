@@ -149,7 +149,7 @@ local function buffer_overlays(index_rows, scope, previous)
     else
       local row = buffer_row(item.bufnr, path)
       if row then
-        row._bases_revision = { kind = "buffer", changedtick = tick }
+        row._bases_revision = { kind = "buffer", bufnr = item.bufnr, changedtick = tick }
         overlays[path] = { bufnr = item.bufnr, tick = tick, disk = index_rows[path], row = row }
       end
     end

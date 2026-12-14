@@ -612,6 +612,7 @@ T["overlays modified buffers without writing Markdown source"] = function()
   eq({ child = "unsaved" }, collected[path].note.nested)
   eq("old", files.peek()[path].properties.status)
   eq("buffer", collected[path].revision.kind)
+  eq(buf, collected[path].revision.bufnr)
   eq(vim.api.nvim_buf_get_changedtick(buf), collected[path].revision.changedtick)
   eq({ "---", "status: old", "---", "body" }, vim.fn.readfile(path))
 end
