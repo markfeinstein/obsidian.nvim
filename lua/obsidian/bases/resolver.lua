@@ -179,7 +179,11 @@ function M.resolve(target, opts)
         if not draft_eligible(draft, path, scope) then
           return nil, "Base draft is no longer available: " .. path
         end
-        return parse_buffer(draft, path, selection)
+        local parsed, err, failure = parse_buffer(draft, path, selection)
+        if parsed then
+          parsed.draft_size = vim.api.nvim_buf_get_offset(draft, vim.api.nvim_buf_line_count(draft))
+        end
+        return parsed, err, failure
       end
       draft = nil
       return M.load(path, selection or view, scope)

@@ -5,6 +5,7 @@ local M = {}
 ---@class obsidian.bases.Definition
 ---@field identity string
 ---@field revision string|integer
+---@field draft_size integer? Size of a pinned, never-written .base buffer.
 ---@field path string|nil
 ---@field raw table
 ---@field diagnostics table[]

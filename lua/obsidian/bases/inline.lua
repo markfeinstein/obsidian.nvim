@@ -763,6 +763,7 @@ refresh_item = function(state, item)
   end
 
   if item.query and item.query_key == key then
+    item.query.definition = definition
     item.query.context = context
     item.query.callback = accept
   else

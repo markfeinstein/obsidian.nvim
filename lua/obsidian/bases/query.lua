@@ -501,7 +501,9 @@ function Query:refresh()
       return
     end
     local this_file
-    if self.context and self.context.path then
+    if self.definition.draft_size and self.context.path == self.definition.path then
+      this_file = source.draft_file(self.definition.path, self.context.vault, self.definition.draft_size)
+    elseif self.context and self.context.path then
       local context_path = vim.fs.normalize(self.context.path)
       for _, row in ipairs(rows) do
         if vim.fs.normalize(row.path) == context_path then

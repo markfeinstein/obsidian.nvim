@@ -20,12 +20,13 @@ end
 }
 
 T["previews a named draft and switches to the saved definition on write"] = function()
-  local paths = h.child_mock_vault_contents(child, { ["One.md"] = "one" })
-  local path = vim.fs.dirname(paths["One.md"]) .. "/Draft.base"
+  local paths = h.child_mock_vault_contents(child, { ["Team/One.md"] = "one", ["Other.md"] = "other" })
+  local path = vim.fs.dirname(paths["Team/One.md"]) .. "/Draft.base"
+  local filter = [[filters: 'file.ext == "md" && file.folder == this.file.folder']]
   child.lua [[vim.cmd.runtime "plugin/obsidian.lua"]]
   child.cmd("edit " .. vim.fn.fnameescape(path))
   local raw = child.api.nvim_get_current_buf()
-  child.api.nvim_buf_set_lines(raw, 0, -1, false, { "views: [{type: table, name: Draft}]" })
+  child.api.nvim_buf_set_lines(raw, 0, -1, false, { filter, "views: [{type: table, name: Draft}]" })
   eq(true, child.lua_get [[require("obsidian.bases.resolver").resolve("Draft.base") == nil]])
   child.cmd "Obsidian bases"
   h.child_wait(
@@ -40,7 +41,14 @@ T["previews a named draft and switches to the saved definition on write"] = func
     child.lua_get [[require("obsidian.bases.workspace").get(0).result.comparison_snapshot.definition_revision_kind]]
   )
   eq(0, vim.fn.filereadable(path))
-  child.api.nvim_buf_set_lines(raw, 0, -1, false, { "views: [{type: table, name: Changed}]" })
+  local function check_context()
+    eq(
+      { "Team/One.md" },
+      child.lua_get [[vim.tbl_map(function(row) return row.file.path end, require("obsidian.bases.workspace").get(0).result.rows)]]
+    )
+  end
+  check_context()
+  child.api.nvim_buf_set_lines(raw, 0, -1, false, { filter, "views: [{type: table, name: Changed}]" })
   child.lua(("vim.api.nvim_exec_autocmds('TextChanged', { buffer = %d })"):format(raw))
   h.child_wait(child, [[return require("obsidian.bases.workspace").get(0).result.view_name == "Changed"]])
   child.lua(("vim.api.nvim_buf_call(%d, function() vim.cmd.write() end)"):format(raw))
@@ -52,6 +60,27 @@ T["previews a named draft and switches to the saved definition on write"] = func
   ]]
   )
   eq(1, vim.fn.filereadable(path))
+  check_context()
+end
+
+T["refresh reloads saved filters even if the definition has the same size and mtime"] = function()
+  local paths = h.child_mock_vault_contents(child, { ["Work.base"] = "", ["Open.md"] = "one", ["Done.md"] = "two" })
+  local path = paths["Work.base"]
+  local function replace(name)
+    vim.fn.writefile({ ([[filters: 'file.name == "%s"']]):format(name), "views: [{type: table, name: Tasks}]" }, path)
+    assert(vim.uv.fs_utime(path, 1700000000, 1700000000))
+  end
+  replace "Open"
+  child.lua [[vim.cmd.runtime "plugin/obsidian.lua"]]
+  child.cmd("Obsidian bases " .. vim.fn.fnameescape(path))
+  h.child_wait(child, [[ws = require("obsidian.bases.workspace").get(0); return ws and ws.result.status == "ready"]])
+  eq("Open.md", child.lua_get "ws.result.rows[1].file.path")
+  local revision = child.lua_get "ws.definition.revision"
+  replace "Done"
+  child.type_keys "r"
+  h.child_wait(child, [[return ws.result.status == "ready" and ws.definition.filters:find("Done") ~= nil]])
+  eq(revision, child.lua_get "ws.definition.revision")
+  eq("Done.md", child.lua_get "ws.result.rows[1].file.path")
 end
 
 T["truncates cells by display width"] = function()

@@ -600,6 +600,8 @@ local function refresh(state, rescan)
     ignore_filters = vim.deepcopy(state.scope.ignore_filters),
   }
   if state.query and state.query_key == key then
+    -- A replacement can preserve both the size and mtime in a disk revision.
+    state.query.definition = definition
     state.query.context = context
     state.query:refresh()
     return

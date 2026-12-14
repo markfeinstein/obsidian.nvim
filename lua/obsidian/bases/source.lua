@@ -79,6 +79,12 @@ local function query_row(path, row, vault)
   }
 end
 
+-- A validated .base draft has no disk row. Give this.file the same path
+-- fields as its saved counterpart without making it a result candidate.
+function M.draft_file(path, vault, size)
+  return query_row(path, { stat = { size = size } }, vault).file
+end
+
 local function buffer_row(bufnr, path)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   ---@type table|nil

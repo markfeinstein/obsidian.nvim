@@ -211,6 +211,32 @@ return panel and panel.floats[source] ~= nil
   return files
 end
 
+T["a reused linked query evaluates the latest definition with an identical revision"] = function()
+  local files = open_queue "![[Queue.base]]"
+  local path = files["Queue.base"]
+  local function replace(direction)
+    vim.fn.writefile(
+      {
+        "filters: 'status != null'",
+        "views:",
+        "  - type: table",
+        "    name: Queue",
+        "    order: [file.name, status]",
+        "    sort: [{property: status, direction: " .. direction .. "}]",
+      },
+      path
+    )
+    assert(vim.uv.fs_utime(path, 1700000000, 1700000000))
+    child.lua [[item = inline.at_cursor(); inline.refresh(0)]]
+    h.child_wait(child, [[return not item.refreshing and item.result.status == "ready"]])
+    return child.lua_get "item.result.rows[1].file.path"
+  end
+  eq("A.md", replace "ASC ")
+  local revision = child.lua_get "item.query.definition.revision"
+  eq("A much longer name.md", replace "DESC")
+  eq(revision, child.lua_get "item.query.definition.revision")
+end
+
 T["clips panels to their own screen rows while scrolling past other embeds"] = function()
   open_queue("![[Queue.base]]\nafter\n" .. string.rep("other\n", 28) .. "![[Queue.base]]\nlast")
   local function check_visible(anchor, text)
