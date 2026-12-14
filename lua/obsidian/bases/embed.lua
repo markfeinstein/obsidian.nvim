@@ -8,6 +8,7 @@ local vault_scope = require "obsidian.bases.scope"
 
 local M = {}
 local fence_namespace = vim.api.nvim_create_namespace "obsidian-bases-fences"
+local link_namespace = vim.api.nvim_create_namespace "obsidian-bases-links"
 
 local function is_base_target(target)
   local path = embeds.target_parts(target)
@@ -173,6 +174,25 @@ function M.at_cursor(buf)
   return fenced_spec(buf, document, row, source_path)
 end
 
+-- Only inline discovery owns these marks. Match both boundaries so that
+-- inserting a second link beside the first cannot inherit its display state.
+local function linked_ranges(buf)
+  local ranges = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, link_namespace, 0, -1, { details = true })) do
+    local id, row, col, details = unpack(mark)
+    if details.invalid or details.end_row ~= row then
+      vim.api.nvim_buf_del_extmark(buf, link_namespace, id)
+    else
+      ranges[table.concat({ row, col, details.end_col }, ":")] = id
+    end
+  end
+  return ranges
+end
+
+function M.clear_links(buf)
+  vim.api.nvim_buf_clear_namespace(buf, link_namespace, 0, -1)
+end
+
 ---@class obsidian.bases.EmbeddedDefinition
 ---@field key string
 ---@field anchor_row integer 0-indexed source row after which virtual lines render
@@ -200,14 +220,27 @@ function M.discover(buf, previous)
   source_path = vim.fs.normalize(source_path)
   local document = BufferDocument.get(buf)
   local found = {}
+  local ranges = previous and linked_ranges(buf)
 
   for line_num, line in ipairs(document.lines) do
     local row = line_num - 1
     for _, match in ipairs(embeds.find(line)) do
       if is_base_target(match.target) and active_match(document, row, match) then
         local spec, err = linked_spec(match.target, source_path)
+        local position = table.concat({ row, match.col, match.end_col }, ":")
+        local mark
+        if ranges then
+          mark = ranges[position]
+            or vim.api.nvim_buf_set_extmark(buf, link_namespace, row, match.col, {
+              end_col = match.end_col,
+              right_gravity = true,
+              end_right_gravity = false,
+              invalidate = true,
+            })
+          ranges[position] = nil
+        end
         found[#found + 1] = {
-          key = table.concat({ "linked", row, match.col, match.end_col, match.target }, ":"),
+          key = table.concat({ "linked", mark or position, match.target }, ":"),
           anchor_row = row,
           spec = spec,
           error = err,
@@ -216,6 +249,10 @@ function M.discover(buf, previous)
         }
       end
     end
+  end
+
+  for _, id in pairs(ranges or {}) do
+    vim.api.nvim_buf_del_extmark(buf, link_namespace, id)
   end
 
   local fences = {}

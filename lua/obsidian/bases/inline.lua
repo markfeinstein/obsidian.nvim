@@ -55,6 +55,7 @@ end
 ---@class obsidian.bases.InlineState
 ---@field buf integer
 ---@field enabled boolean
+---@field options table
 ---@field items table<string, obsidian.bases.InlineItem>
 ---@field panels table<integer, obsidian.bases.InlinePanel>
 ---@field panel_sync_pending boolean
@@ -65,9 +66,11 @@ end
 ---@field dirty boolean?
 ---@field rescan boolean?
 
-local function opts()
-  local configured = Obsidian and Obsidian.opts and Obsidian.opts.bases
-  return (configured and configured.inline) or {}
+local function opts(buf)
+  local api = require "obsidian.api"
+  local workspace = buf and api.find_workspace(vim.api.nvim_buf_get_name(buf))
+  local configured = workspace and api._workspace_opts(workspace) or Obsidian and Obsidian.opts
+  return (configured and configured.bases and configured.bases.inline) or {}
 end
 
 local function context_revision(path)
@@ -87,16 +90,16 @@ local function visible(state)
   return vim.fn.bufwinid(state.buf) ~= -1
 end
 
-local function inline_width(buf)
+local function inline_width(state)
   local width
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+  for _, win in ipairs(vim.fn.win_findbuf(state.buf)) do
     if vim.api.nvim_win_is_valid(win) then
       local info = vim.fn.getwininfo(win)[1]
       width = math.min(width or math.huge, info.width - info.textoff)
     end
   end
   width = width or vim.o.columns
-  local maximum = math.max(20, math.floor(tonumber(opts().max_width) or 100))
+  local maximum = math.max(20, math.floor(tonumber(state.options.max_width) or 100))
   return math.max(1, math.min(maximum, width))
 end
 
@@ -173,7 +176,7 @@ local function append_rows(lines, result, max_rows)
   end
 end
 
-local function item_lines(item, width)
+local function item_lines(item, width, options)
   local lines = { width = width }
   local result = item.result
   if item.collapsed then
@@ -202,7 +205,7 @@ local function item_lines(item, width)
     ),
     result.status == "ready" and "Title" or "DiagnosticWarn"
   )
-  local diagnostic_limit = math.max(1, math.floor(tonumber(opts().max_diagnostics) or 4))
+  local diagnostic_limit = math.max(1, math.floor(tonumber(options.max_diagnostics) or 4))
   for index, diagnostic in ipairs(result.diagnostics or {}) do
     if index > diagnostic_limit then
       append_line(lines, ("… %d more diagnostics"):format(#result.diagnostics - diagnostic_limit), "DiagnosticWarn")
@@ -211,7 +214,7 @@ local function item_lines(item, width)
     append_line(lines, "! " .. diagnostic, "DiagnosticWarn")
   end
 
-  local max_rows = item.expanded and math.huge or math.max(1, math.floor(tonumber(opts().max_rows) or 20))
+  local max_rows = item.expanded and math.huge or math.max(1, math.floor(tonumber(options.max_rows) or 20))
   if result.status == "refreshing" and result.freshness == "current" then
     append_line(lines, "Loading results…", "Comment")
   elseif result.status == "invalid" or result.status == "backend_unavailable" or result.status == "unsupported" then
@@ -583,7 +586,7 @@ draw = function(state)
     grouped[anchor][#grouped[anchor] + 1] = item
   end
   local line_count = vim.api.nvim_buf_line_count(state.buf)
-  local width = inline_width(state.buf)
+  local width = inline_width(state)
   local seen = {}
   for anchor, items in pairs(grouped) do
     table.sort(items, function(left, right)
@@ -597,7 +600,7 @@ draw = function(state)
       end
       local heading = #lines + 1
       item.first_line = heading
-      for _, line in ipairs(item_lines(item, width)) do
+      for _, line in ipairs(item_lines(item, width, state.options)) do
         lines[#lines + 1] = line
         line_items[#lines] = item
         if line.row then
@@ -831,7 +834,7 @@ local function schedule_refresh(state)
     end
     state.timer = nil
     refresh_now(state, false)
-  end, math.max(20, math.floor(tonumber(opts().debounce_ms) or 120)))
+  end, math.max(20, math.floor(tonumber(state.options.debounce_ms) or 120)))
   state.timer = timer
 end
 
@@ -976,6 +979,7 @@ function M.attach(buf)
     state = {
       buf = buf,
       enabled = true,
+      options = vim.deepcopy(opts(buf)),
       items = {},
       panels = {},
       panel_sync_pending = false,
@@ -1015,6 +1019,7 @@ function M.detach(buf)
   end
   state.panels = {}
   if vim.api.nvim_buf_is_valid(buf) then
+    base_embed.clear_links(buf)
     vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1)
   end
   if vim.tbl_isempty(states) and unregister_watchfiles then

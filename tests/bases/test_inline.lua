@@ -427,6 +427,62 @@ serial = item.query.serial
   eq(false, child.bo.modified)
 end
 
+T["retains source display limits when active inline options change"] = function()
+  child.lua [[
+Obsidian.opts.bases.inline.max_rows = 1
+Obsidian.opts.bases.inline.max_width = 30
+]]
+  open_queue "![[Queue.base]]"
+  child.lua [[
+Obsidian.opts.bases.inline.max_rows = 4
+Obsidian.opts.bases.inline.max_width = 100
+item = inline.at_cursor()
+previous = item.result
+inline.refresh(0)
+]]
+  h.child_wait(child, [[return item.result ~= previous]], { desc = "refreshed result" })
+  eq(1, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(30, child.lua_get "panel.width")
+end
+
+T["tracks adjacent linked embeds across insertions but resets on retarget and deletion"] = function()
+  open_queue "![[Queue.base]] ![[Queue.base]]"
+  child.type_keys "$"
+  child.lua [=[
+item = inline.at_cursor()
+ns = vim.api.nvim_create_namespace "obsidian-bases-links"
+function marks() return #vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) end
+assert(inline.set_display("collapse"))
+vim.api.nvim_buf_set_lines(0, 0, 0, false, { "# Title" })
+vim.api.nvim_buf_set_text(0, 1, 0, 1, 0, { "![[Queue.base]] " })
+inline.refresh(0)
+inline.refresh(0)
+]=]
+  eq(3, child.lua_get "marks()")
+  eq(true, child.lua_get "state.items[item.key] == item and item.collapsed and item.anchor_row == 1")
+  eq(true, child.lua_get "state.panels[1].line_items[1] ~= item and not state.panels[1].line_items[1].collapsed")
+  child.lua [[
+local col = item.range.end_col - 2
+vim.api.nvim_buf_set_text(0, 1, col, 1, col, { "#Queue" })
+inline.refresh(0)
+vim.api.nvim_win_set_cursor(0, { 2, col })
+other = inline.at_cursor()
+assert(not other.collapsed and inline.set_display("collapse"))
+]]
+  eq(true, child.lua_get "state.items[item.key] == nil and other ~= item")
+  child.lua [=[
+vim.api.nvim_buf_set_lines(0, 1, -1, false, {})
+vim.api.nvim_buf_set_lines(0, 1, -1, false, { "![[Queue.base]] ![[Queue.base]] ![[Queue.base#Queue]]" })
+inline.refresh(0)
+]=]
+  eq(3, child.lua_get "marks()")
+  eq(true, child.lua_get "state.items[other.key] == nil")
+  child.type_keys "G$"
+  eq(true, child.lua_get "not inline.at_cursor().collapsed")
+  child.lua [[inline.detach(0)]]
+  eq(0, child.lua_get "marks()")
+end
+
 T["moves inline display state with its fence and releases only removed markers"] = function()
   open_queue "![[Queue.base]]\n```base\nviews:\n  - name: Original\n```"
   child.lua [[
