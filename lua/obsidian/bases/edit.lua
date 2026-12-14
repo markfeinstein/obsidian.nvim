@@ -3,6 +3,7 @@ local filetypes = require "obsidian.filetypes"
 local fs_util = require "obsidian.util.fs"
 local Note = require "obsidian.note"
 local Path = require "obsidian.path"
+local Range = require "obsidian.range"
 local property_types = require "obsidian.properties.types"
 local yaml = require "obsidian.yaml"
 local yaml_util = require "obsidian.yaml.util"
@@ -428,7 +429,62 @@ local function list_elements(note, property)
   return elements, nil
 end
 
-local function edit_list(bufnr, note, property, current, expected, input, before_parse)
+---@class obsidian.bases.EditTarget
+---@field document obsidian.parse.Document
+---@field bufnr integer
+---@field tick integer
+---@field start_row integer
+---@field lines string[]
+---@field values table<string, any>
+
+---Check the proposed YAML against the raw mapping, not normalized Note metadata.
+---A string replaces a single lexeme; a list replaces whole lines.
+---@param target obsidian.bases.EditTarget
+---@param range obsidian.Range
+---@param replacement string|string[]
+local function apply_patch(target, property, value, range, replacement)
+  local body = target.lines
+  local first = range.start_row - target.start_row + 1
+  if type(replacement) == "string" then
+    local line = body[first]
+    body[first] = line:sub(1, range.start_col) .. replacement .. line:sub(range.end_col + 1)
+  else
+    local patched = vim.list_slice(body, 1, first - 1)
+    vim.list_extend(patched, replacement)
+    vim.list_extend(patched, body, range.end_row - target.start_row + 1)
+    body = patched
+  end
+  local old_value = target.values[property]
+  target.values[property] = value
+  local ok, decoded = pcall(yaml.loads, body)
+  if not ok or not vim.deep_equal(decoded, target.values) then
+    return nil, "the edit would not preserve the expected frontmatter"
+  end
+  local bufnr = target.bufnr
+  if vim.api.nvim_buf_get_changedtick(bufnr) ~= target.tick then
+    return nil, "the note changed while preparing the edit"
+  end
+  if type(replacement) == "string" then
+    vim.api.nvim_buf_set_text(bufnr, range.start_row, range.start_col, range.end_row, range.end_col, { replacement })
+  else
+    if not target.document.frontmatter then
+      replacement = { "---", replacement[1], "---", "" }
+    end
+    vim.api.nvim_buf_set_lines(bufnr, range.start_row, range.end_row, false, replacement)
+  end
+  return {
+    bufnr = bufnr,
+    property = property,
+    old_value = old_value,
+    new_value = value,
+    changedtick = vim.api.nvim_buf_get_changedtick(bufnr),
+    changed = true,
+    inserted = old_value == nil or nil,
+  },
+    nil
+end
+
+local function edit_list(target, note, property, current, expected, input)
   if not flow_list(current) then
     return nil, "nested or unrepresentable lists are read-only"
   end
@@ -441,16 +497,16 @@ local function edit_list(bufnr, note, property, current, expected, input, before
   end
   if vim.deep_equal(values, current) then
     return {
-      bufnr = bufnr,
+      bufnr = target.bufnr,
       property = property,
       old_value = current,
       new_value = values,
-      changedtick = before_parse,
+      changedtick = target.tick,
       changed = false,
     },
       nil
   end
-  local document = note:parsed_document()
+  local document = target.document
   local row, source_line = property_line(document, property)
   if not row then
     return nil, "the list property has no safe top-level source range"
@@ -464,13 +520,9 @@ local function edit_list(bufnr, note, property, current, expected, input, before
   if not replacement then
     return nil, "the list cannot be represented safely by the current YAML parser"
   end
-  if vim.api.nvim_buf_get_changedtick(bufnr) ~= before_parse then
-    return nil, "the note changed while preparing the edit"
-  end
-
   if vim.startswith(source_value, "[") and vim.endswith(source_value, "]") then
     local start_col = assert(colon, "property line is missing a colon") + #leading
-    vim.api.nvim_buf_set_text(bufnr, row, start_col, row, #stripped, { replacement })
+    return apply_patch(target, property, values, Range.new(row, start_col, row, #stripped), replacement)
   else
     if #values == 0 then
       return nil, "emptying a block-style list is not supported"
@@ -488,18 +540,8 @@ local function edit_list(bufnr, note, property, current, expected, input, before
     for _, value in ipairs(values) do
       replacement_lines[#replacement_lines + 1] = indent .. "- " .. assert(encode_scalar(value))
     end
-    vim.api.nvim_buf_set_lines(bufnr, start_row, end_row, false, replacement_lines)
+    return apply_patch(target, property, values, Range.new(start_row, 0, end_row, 0), replacement_lines)
   end
-
-  return {
-    bufnr = bufnr,
-    property = property,
-    old_value = current,
-    new_value = values,
-    changedtick = vim.api.nvim_buf_get_changedtick(bufnr),
-    changed = true,
-  },
-    nil
 end
 
 local function infer_missing_input(input, declared_type)
@@ -539,7 +581,7 @@ end
 ---A board move cannot rely on stringifying the group label: "1" and 1
 ---are different groups. Use exactly the coercion that apply() will use.
 function M.group_input(value, expected, declared_type)
-  if value == nil or value == vim.NIL or type(value) == "table" or expected == vim.NIL or type(expected) == "table" then
+  if value == nil or value == vim.NIL or type(value) == "table" or type(expected) == "table" then
     return nil
   end
   local input = tostring(value)
@@ -600,49 +642,49 @@ function M.initial_property(property, value, declared_type)
 end
 
 ---@param document obsidian.parse.Document
----@return boolean, string|nil
-local function validate_frontmatter(document)
+---@return obsidian.bases.EditTarget?, string?
+local function edit_target(document, bufnr, tick)
+  local target = { document = document, bufnr = bufnr, tick = tick, start_row = 0, lines = {}, values = {} }
   local frontmatter = document.frontmatter
   if not frontmatter then
-    return true, nil
+    return target, nil
   end
   if frontmatter.termination ~= "delimiter" or not frontmatter.body_range then
-    return false, "frontmatter is not safely replaceable"
+    return nil, "frontmatter is not safely replaceable"
   end
-  local lines = {}
-  for row = frontmatter.body_range.start_row, frontmatter.body_range.end_row - 1 do
-    lines[#lines + 1] = document.lines[row + 1]
-  end
-  local ok, value = pcall(yaml.loads, lines)
+  target.start_row = frontmatter.body_range.start_row
+  target.lines = vim.list_slice(document.lines, target.start_row + 1, frontmatter.body_range.end_row)
+  local ok, value = pcall(yaml.loads, target.lines)
   if not ok then
-    return false, "frontmatter contains invalid YAML"
+    return nil, "frontmatter contains invalid YAML"
   end
   -- Empty/comment-only frontmatter is safe to populate. Other roots must be
   -- mappings, including rejecting mixed sequence/mapping tables the parser
   -- currently accepts. Appending a property to a flow root is not safe either.
   if value ~= nil then
     if type(value) ~= "table" or vim.islist(value) then
-      return false, "frontmatter must be a block mapping"
+      return nil, "frontmatter must be a block mapping"
     end
     for key in pairs(value) do
       if type(key) ~= "string" then
-        return false, "frontmatter must be a block mapping"
+        return nil, "frontmatter must be a block mapping"
       end
     end
-    for _, line in ipairs(lines) do
+    for _, line in ipairs(target.lines) do
       local content = vim.trim(yaml_util.strip_comments(line))
       if content ~= "" then
         if vim.startswith(content, "{") then
-          return false, "flow-style frontmatter mappings are read-only"
+          return nil, "flow-style frontmatter mappings are read-only"
         end
         break
       end
     end
+    target.values = value
   end
-  return true, nil
+  return target, nil
 end
 
-local function insert_missing(bufnr, note, property, input, before_parse, declared_type)
+local function insert_missing(target, property, input, declared_type)
   if reserved_properties[property] then
     return nil, "id, aliases, and tags require dedicated editors"
   end
@@ -658,32 +700,11 @@ local function insert_missing(bufnr, note, property, input, before_parse, declar
     return nil, line_err
   end
 
-  local document = note:parsed_document()
-  if vim.api.nvim_buf_get_changedtick(bufnr) ~= before_parse then
-    return nil, "the note changed while preparing the edit"
+  if not target.document.frontmatter and vim.startswith(target.document.lines[1] or "", BOM) then
+    return nil, "frontmatter insertion into a BOM-prefixed note is not supported"
   end
-
-  if document.frontmatter then
-    local closer = assert(document.frontmatter.closer_range, "replaceable frontmatter requires a closer")
-    vim.api.nvim_buf_set_lines(bufnr, closer.start_row, closer.start_row, false, { line })
-  else
-    local first = document.lines[1] or ""
-    if vim.startswith(first, BOM) then
-      return nil, "frontmatter insertion into a BOM-prefixed note is not supported"
-    end
-    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "---", line, "---", "" })
-  end
-
-  return {
-    bufnr = bufnr,
-    property = property,
-    old_value = nil,
-    new_value = value,
-    changedtick = vim.api.nvim_buf_get_changedtick(bufnr),
-    changed = true,
-    inserted = true,
-  },
-    nil
+  local row = target.start_row + #target.lines
+  return apply_patch(target, property, value, Range.new(row, 0, row, 0), { line })
 end
 
 ---@param request obsidian.bases.EditRequest
@@ -726,8 +747,8 @@ function M.apply(request)
   if not M.note_identity(path, note) then
     return nil, "the edit target is not a supported Markdown note"
   end
-  local valid, frontmatter_err = validate_frontmatter(note:parsed_document())
-  if not valid then
+  local target, frontmatter_err = edit_target(note:parsed_document(), bufnr, before_parse)
+  if not target then
     return nil, frontmatter_err
   end
   local element = find_element(note, property)
@@ -741,7 +762,7 @@ function M.apply(request)
     end
     if type(current) == "table" then
       if vim.islist(current) then
-        return edit_list(bufnr, note, property, current, request.expected, request.input, before_parse)
+        return edit_list(target, note, property, current, request.expected, request.input)
       end
       return nil, "objects are read-only"
     elseif current ~= nil then
@@ -749,7 +770,7 @@ function M.apply(request)
     elseif request.expected ~= nil then
       return nil, "the property value changed after this result was evaluated"
     elseif request.insert_missing then
-      return insert_missing(bufnr, note, property, request.input, before_parse, request.declared_type)
+      return insert_missing(target, property, request.input, request.declared_type)
     end
     return nil, "only existing top-level scalar properties are editable"
   end
@@ -780,27 +801,11 @@ function M.apply(request)
     },
       nil
   end
-  if vim.api.nvim_buf_get_changedtick(bufnr) ~= before_parse then
-    return nil, "the note changed while preparing the edit"
+  -- Implicit nulls have an empty range immediately after the colon.
+  if element.value == vim.NIL and Range.is_empty(element.range) then
+    replacement = " " .. replacement
   end
-
-  vim.api.nvim_buf_set_text(
-    bufnr,
-    element.range.start_row,
-    element.range.start_col,
-    element.range.end_row,
-    element.range.end_col,
-    { replacement }
-  )
-  return {
-    bufnr = bufnr,
-    property = property,
-    old_value = element.value,
-    new_value = new_value,
-    changedtick = vim.api.nvim_buf_get_changedtick(bufnr),
-    changed = true,
-  },
-    nil
+  return apply_patch(target, property, new_value, element.range, replacement)
 end
 
 return M

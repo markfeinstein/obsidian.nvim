@@ -69,6 +69,59 @@ T["patches only the expected scalar lexeme and does not save"] = function()
 end
 
 for _, case in ipairs {
+  { "status:", "status: open" },
+  { "status:  # keep", "status: open  # keep" },
+  { "status: null # keep", "status: open # keep" },
+} do
+  T["fills a declared null without changing adjacent YAML: " .. case[1]] = function()
+    local original = { "---", case[1], "priority: 2", "---", "body" }
+    local path = write_note("Project.md", original)
+    local result, err = edit.apply {
+      path = path,
+      property = "status",
+      declared_type = "text",
+      expected = vim.NIL,
+      revision = disk_revision(path),
+      input = "open",
+    }
+    eq(nil, err)
+    buffers[#buffers + 1] = result.bufnr
+    eq({ "---", case[2], "priority: 2", "---", "body" }, vim.api.nvim_buf_get_lines(result.bufnr, 0, -1, false))
+    local note = require("obsidian.note").from_buffer(result.bufnr)
+    eq("open", note.metadata.status)
+    eq(2, note.metadata.priority)
+    eq(original, vim.fn.readfile(path))
+  end
+end
+
+T["refuses undeclared nulls and insertions that only parse in isolation before mutation"] = function()
+  local original = { "---", "  status: # keep", "  priority: 2", "---", "body" }
+  local path = write_note("Indented.md", original)
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  buffers[#buffers + 1] = buf
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  for _, case in ipairs {
+    { property = "status", expected = vim.NIL, error = "null properties need a declared type before changing value" },
+    { property = "owner", error = "the edit would not preserve the expected frontmatter" },
+  } do
+    local result, err = edit.apply {
+      path = path,
+      property = case.property,
+      expected = case.expected,
+      revision = disk_revision(path),
+      insert_missing = case.expected == nil,
+      input = "open",
+    }
+    eq(nil, result)
+    eq(case.error, err)
+    eq(tick, vim.api.nvim_buf_get_changedtick(buf))
+    eq(original, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    eq(original, vim.fn.readfile(path))
+  end
+end
+
+for _, case in ipairs {
   { name = "existing", expected = 1 },
   { name = "declared existing", expected = 1, declared_type = "number" },
   { name = "declared missing", insert_missing = true, declared_type = "number" },
@@ -818,6 +871,8 @@ T["board targets must round trip to the same scalar type"] = function()
   eq(nil, edit.group_input("1", 2, "number"))
   eq(nil, edit.group_input(vim.NIL, "open"))
   eq(nil, edit.group_input("closed", vim.NIL))
+  eq("closed", edit.group_input("closed", vim.NIL, "text"))
+  eq(nil, edit.group_input("closed", vim.NIL, "number"))
   eq(nil, edit.group_key "formula.progress")
   eq(nil, edit.group_key "note.tags")
 end
