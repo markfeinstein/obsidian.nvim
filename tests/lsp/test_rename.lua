@@ -543,6 +543,24 @@ T["rename block id edits a modified buffer of another note"] = function()
   eq({ "[[A#^novo-id]]", "unsaved" }, h.read(files["B.md"]))
 end
 
+T["rename heading leaves YAML comments out of saved and live references"] = function()
+  local root = child.Obsidian.dir
+  local lines = { "---", "description: | # was [[A#Old]]", "  [[A#Old]]", "key: '[[A#Old]]' # [[A#Old]]", "---" }
+  local files = h.mock_vault_contents(root, {
+    ["A.md"] = "# Old",
+    ["Saved.md"] = table.concat(lines, "\n"),
+    ["Live.md"] = "body",
+  })
+  child.cmd("edit " .. files["Live.md"])
+  child.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  child.cmd("edit " .. files["A.md"])
+  rename "New"
+  lines[3], lines[4] = "  [[A#New]]", "key: '[[A#New]]' # [[A#Old]]"
+  for _, name in ipairs { "Live.md", "Saved.md" } do
+    eq(lines, child.api.nvim_buf_get_lines(child.fn.bufnr(files[name]), 0, -1, false))
+  end
+end
+
 T["rename heading only updates live references to the actual target"] = function()
   local root = child.Obsidian.dir
   local files = h.mock_vault_contents(root, {

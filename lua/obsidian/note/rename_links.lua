@@ -121,7 +121,9 @@ local function replacement(ref, source, context)
       end
     end
   end
-  if ref.kind == "markdown" or target ~= ref.target then
+  -- A wiki target can be embedded in a quoted frontmatter scalar. Escape
+  -- quotes in the target, not the YAML around it or the link's label.
+  if ref.kind == "markdown" or target ~= ref.target or result:find "['\"]" then
     result = uri.encode(result, { keep_path_sep = not ref.target:find "%%2[fF]" })
   end
   if result ~= ref.target then

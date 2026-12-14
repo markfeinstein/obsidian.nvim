@@ -46,22 +46,6 @@ local function is_cacheable_property(value)
   return true
 end
 
--- Frontmatter is not Markdown: index only links wholly contained in a
--- parsed scalar, not keys or comments. Ranges retain document byte offsets.
-local function inside_value(range, elements)
-  for _, element in ipairs(elements) do
-    if element.range.start_row > range.start_row then
-      break
-    end
-    if Range.contains_range(element.range, range) then
-      -- Multiline scalar ranges include the "|" indicator. Everything
-      -- after the indicator on its own line is a comment, not body text.
-      return element.range.start_row == element.range.end_row or range.start_row > element.range.start_row
-    end
-  end
-  return false
-end
-
 ---Extract outgoing links from a single line.
 ---@param line string
 ---@param lnum integer  1-based
@@ -71,13 +55,7 @@ end
 local function extract_links(line, lnum, document, elements)
   local out = {}
   for _, ref in ipairs(parse_refs.extract(line, { row = lnum - 1, lexical = true })) do
-    local origin = Range.new(lnum - 1, ref.range.start_col, lnum - 1, ref.range.start_col + 1)
-    if
-      (ref.kind == "wiki" or ref.kind == "markdown")
-      and (lnum > document:body_start_row() or inside_value(ref.range, elements))
-      and not document:intersects(origin, Document.INLINE_EXCLUSIONS)
-      and not document:intersects(ref.range, Document.COMMENTS)
-    then
+    if (ref.kind == "wiki" or ref.kind == "markdown") and parse_refs.eligible(document, ref, elements) then
       out[#out + 1] = {
         kind = ref.kind,
         raw = ref.raw,

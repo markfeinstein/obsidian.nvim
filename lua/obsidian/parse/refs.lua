@@ -174,6 +174,54 @@ function M.parse(raw, opts)
   end
 end
 
+-- Frontmatter is not Markdown: index only links wholly contained in a
+-- parsed scalar, not keys or comments. Ranges retain document byte offsets.
+local function inside_value(range, elements)
+  for _, element in ipairs(elements) do
+    if element.range.start_row > range.start_row then
+      break
+    end
+    if Range.contains_range(element.range, range) then
+      -- Multiline scalar ranges include the "|" indicator. Everything
+      -- after the indicator on its own line is a comment, not body text.
+      return element.range.start_row == element.range.end_row or range.start_row > element.range.start_row
+    end
+  end
+  return false
+end
+
+-- Search and live edits do not necessarily have a parsed Note. Parse the
+-- YAML lazily once per document snapshot and fail closed on invalid input.
+local scalar_ranges = setmetatable({}, { __mode = "k" })
+local function frontmatter_values(document)
+  if scalar_ranges[document] then
+    return scalar_ranges[document]
+  end
+  local body = document.frontmatter and document.frontmatter.body_range
+  local elements = {}
+  if body and document:replaceable_frontmatter_range() then
+    local lines = vim.list_slice(document.lines, body.start_row + 1, body.end_row)
+    local ok, _, _, values = pcall(require("obsidian.yaml").loads, lines, { base_row = body.start_row })
+    if ok and values then
+      elements = values
+    end
+  end
+  scalar_ranges[document] = elements
+  return elements
+end
+
+---@param document obsidian.parse.Document
+---@param ref obsidian.parse.Ref
+---@param elements obsidian.yaml.Element[]?
+function M.eligible(document, ref, elements)
+  local Document = require "obsidian.parse.document"
+  local range = ref.range
+  local origin = Range.new(range.start_row, range.start_col, range.start_row, range.start_col + 1)
+  return (range.start_row >= document:body_start_row() or inside_value(range, elements or frontmatter_values(document)))
+    and not document:intersects(origin, Document.INLINE_EXCLUSIONS)
+    and not document:intersects(range, Document.COMMENTS)
+end
+
 --- Extract wiki/markdown/footnote refs from a line. By default this applies
 --- standalone document filtering; set `opts.lexical` when a full-document
 --- consumer will apply filtering against its shared snapshot.

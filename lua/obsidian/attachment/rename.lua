@@ -61,7 +61,7 @@ local function renamed_target(target, new_basename, kind)
   local decoded = vim_uri.decode(target) or target
   local prefix = decoded:match "^(.*[/\\])" or ""
   local result = prefix .. new_basename
-  if kind == "markdown" then
+  if kind == "markdown" or result:find "['\"]" then
     return uri.encode(result, { keep_path_sep = true })
   end
   return result
@@ -93,7 +93,11 @@ local function reference_edits(ref, old_path, new_path)
     }
   end
 
-  if ref.kind == "markdown" and (ref.label == old_basename or ref.label == old_path.stem) then
+  if
+    ref.kind == "markdown"
+    and not new_basename:find "['\"]"
+    and (ref.label == old_basename or ref.label == old_path.stem)
+  then
     local open = ref.raw:find("[", 1, true)
     if open then
       local label_start = ref.range.start_col + open
@@ -137,7 +141,7 @@ local function build_edit(old_path, new_path, callback)
           local refs = require "obsidian.parse.refs"
           local files = {}
           local file_order = {}
-          local processed_lines = {}
+          local processed_lines, documents = {}, {}
           local matched_lines = {}
           local count = 0
 
@@ -147,8 +151,19 @@ local function build_edit(old_path, new_path, callback)
             local line_key = match_path .. ":" .. line
             if not processed_lines[line_key] then
               processed_lines[line_key] = true
-              for _, ref in ipairs(refs.extract(util.rstrip_whitespace(match.lines.text))) do
-                if ref.kind == "wiki" or ref.kind == "markdown" then
+              local document = documents[match_path]
+              if not document then
+                local lines = require("obsidian.fs").read_lines(match_path)
+                if not lines then
+                  return callback(nil, nil, nil, "Cannot read references: " .. match_path)
+                end
+                document = require("obsidian.parse.document").parse(lines)
+                documents[match_path] = document
+              end
+              for _, ref in
+                ipairs(refs.extract(util.rstrip_whitespace(match.lines.text), { row = line, lexical = true }))
+              do
+                if (ref.kind == "wiki" or ref.kind == "markdown") and refs.eligible(document, ref) then
                   local resolved = attachment._resolve_reference(ref.target, { filename = match_path }, attachments)
                   if resolved and vim.fs.normalize(resolved) == vim.fs.normalize(tostring(old_path)) then
                     if not files[match_path] then

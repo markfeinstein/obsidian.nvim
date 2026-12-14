@@ -1,8 +1,6 @@
 local vim_uri = require("obsidian.compat").uri
 local BufferDocument = require "obsidian.document"
-local Document = require "obsidian.parse.document"
 local Path = require "obsidian.path"
-local Range = require "obsidian.range"
 local api = require "obsidian.api"
 local log = require "obsidian.log"
 local refs = require "obsidian.parse.refs"
@@ -117,12 +115,10 @@ end
 local function collect_live_refs(out, path, document, matches)
   for row, line in ipairs(document.lines) do
     for _, ref in ipairs(refs.extract(line, { row = row - 1, lexical = true })) do
-      local origin = Range.new(row - 1, ref.range.start_col, row - 1, ref.range.start_col + 1)
       if
         (ref.kind == "wiki" or ref.kind == "markdown")
+        and refs.eligible(document, ref)
         and matches(ref.target, path)
-        and not document:intersects(origin, Document.INLINE_EXCLUSIONS)
-        and not document:intersects(ref.range, Document.COMMENTS)
       then
         out[#out + 1] = { path = path, row = row - 1, ref = ref }
       end

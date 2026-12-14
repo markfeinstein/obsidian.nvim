@@ -42,6 +42,20 @@ for _, ext in ipairs { "base", "qmd", "markdown" } do
   end
 end
 
+T["Obsidian rename keeps single-quoted YAML scalar links valid"] = function()
+  local root = child.Obsidian.dir
+  open({
+    ["A.md"] = "body",
+    ["Nested/Link.md"] = "---\nauthor: '[[../A]]' # [[../A]]\n---\nbody",
+  }, "A.md")
+  child.lua [[Obsidian.opts.frontmatter.enabled = false]]
+  child.lua [[require('obsidian.commands.rename')({ args = "O'Brien" })]]
+  h.child_wait_for_path(child, root / "O'Brien.md")
+  eq({ "---", "author: '[[../O%27Brien]]' # [[../A]]", "---", "body" }, h.read(root / "Nested/Link.md"))
+  child.cmd("edit " .. tostring(root / "Nested/Link.md"))
+  eq("[[../O%27Brien]]", child.lua_get [[require("obsidian.note").from_buffer(0).metadata.author]])
+end
+
 T["Obsidian rename preserves an empty Base and updates its references"] = function()
   local root = child.Obsidian.dir
   vim.fn.writefile({}, tostring(root / "Empty.base"))

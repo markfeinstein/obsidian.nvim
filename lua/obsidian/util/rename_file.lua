@@ -64,9 +64,11 @@ local function dirty_reference(state)
       and filetypes.kind(path) == "note"
       and fs_util.is_subpath(path, root)
     then
-      for _, line in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
-        for _, ref in ipairs(require("obsidian.parse.refs").extract(line)) do
-          if ref.kind == "wiki" or ref.kind == "markdown" then
+      local refs = require "obsidian.parse.refs"
+      local document = require("obsidian.document").get(buf)
+      for row, line in ipairs(document.lines) do
+        for _, ref in ipairs(refs.extract(line, { row = row - 1, lexical = true })) do
+          if (ref.kind == "wiki" or ref.kind == "markdown") and refs.eligible(document, ref) then
             local target = vim.fs.basename(uri.decode(ref.target)):lower()
             if terms[target] then
               return path

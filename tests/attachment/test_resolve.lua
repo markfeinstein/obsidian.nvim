@@ -165,6 +165,16 @@ T["delete refuses an ambiguous attachment"] = function()
   eq(true, second:exists())
 end
 
+T["rename skips YAML comments and escapes quoted attachment targets"] = function()
+  local note = child.Obsidian.dir / "Note.md"
+  h.write("image", child.Obsidian.dir / "old.png")
+  h.write("---\ncover: '![[old.png]]' # ![[old.png]]\n---\n```\n![[old.png]]\n```", note)
+  local result = rename("old.png", "O'Brien", { filename = tostring(note) })
+  eq(nil, result.err)
+  eq(1, result.meta.count)
+  eq({ "---", "cover: '![[O%27Brien.png]]' # ![[old.png]]", "---", "```", "![[old.png]]", "```" }, h.read(note))
+end
+
 T["rename updates wiki, Markdown, absolute, and relative references"] = function()
   local assets = child.Obsidian.dir / "assets"
   local notes = child.Obsidian.dir / "notes"

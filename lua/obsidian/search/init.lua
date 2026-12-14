@@ -583,15 +583,6 @@ M.resolve_note = function(query, opts)
   return result or {}
 end
 
----@param document obsidian.parse.Document
----@param ref obsidian.parse.Ref
----@return boolean
-local function ref_is_eligible(document, ref)
-  local origin = Range.new(ref.range.start_row, ref.range.start_col, ref.range.start_row, ref.range.start_col + 1)
-  return not document:intersects(origin, Document.INLINE_EXCLUSIONS)
-    and not document:intersects(ref.range, Document.COMMENTS)
-end
-
 -- Gather all unique links from the a note.
 --
 ---@param note obsidian.Note
@@ -608,7 +599,7 @@ M.find_links = function(note)
   for lnum, line in ipairs(lines) do
     for _, ref in ipairs(parse_refs.extract(line, { row = lnum - 1, lexical = true })) do
       local link = ref.embed and ref.raw:sub(2) or ref.raw
-      if ref_is_eligible(document, ref) and not found[link] then
+      if parse_refs.eligible(document, ref) and not found[link] then
         local match = {
           link = link,
           line = lnum,
@@ -796,7 +787,7 @@ M.find_backlinks_async = function(note, callback, opts)
       local ref_start_1idx = ref.range.start_col + (ref.embed and 2 or 1)
       local ref_start = ref_start_1idx - 1
       local ref_end = ref.range.end_col
-      if ref_is_eligible(document, ref) and _submatch_in_ref(match.submatches, ref_start_1idx, ref_end) then
+      if parse_refs.eligible(document, ref) and _submatch_in_ref(match.submatches, ref_start_1idx, ref_end) then
         local matched_anchor = ref.block and ("#^" .. ref.block) or (ref.anchor and ("#" .. ref.anchor) or nil)
         local include = true
         if anchor and note then
