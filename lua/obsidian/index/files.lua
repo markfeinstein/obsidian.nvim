@@ -103,23 +103,53 @@ local function build_row(path, context)
   }
 end
 
-local function event_paths(event)
+-- Keep the last action for each path in a batch. A rename can cross a
+-- vault/ignore boundary, so check both sides independently.
+local function event_paths(events, context)
   local paths = {}
-  for _, key in ipairs { "path", "old_path", "new_path" } do
-    if event[key] then
-      paths[#paths + 1] = event[key]
+  local function add(path, present)
+    if path then
+      path = normalize(path)
+      if in_vault(path, context.vault) and not is_internal(path, context) and not is_ignored(path, context) then
+        paths[path] = present
+      end
+    end
+  end
+  local change = vim.lsp.protocol.FileChangeType
+  for _, event in ipairs(events) do
+    local kind = event.type
+    if kind == "renamed" then
+      add(event.old_path, false)
+      add(event.new_path, true)
+    elseif kind == "deleted" or kind == change.Deleted then
+      add(event.path, false)
+    elseif kind == "created" or kind == "changed" or kind == change.Created or kind == change.Changed then
+      add(event.path, true)
     end
   end
   return paths
 end
 
--- Watchers can report only a directory for subtree imports, moves, or deletes.
--- A vanished directory has no stat; indexed descendants retain that evidence.
-local function affects_directory(path, rows, context)
-  path = normalize(path)
-  if not in_vault(path, context.vault) or is_internal(path, context) or is_ignored(path, context) then
+-- Recheck disk even on matching timestamps. Unlike vim.deep_equal, distinguish
+-- an empty YAML object from a list when coalescing a watcher echo of a save.
+local function same_value(left, right)
+  if left == right then
+    return true
+  end
+  if type(left) ~= "table" or type(right) ~= "table" or getmetatable(left) ~= getmetatable(right) then
     return false
   end
+  for key, value in pairs(left) do
+    if not same_value(value, right[key]) then
+      return false
+    end
+  end
+  return vim.tbl_count(left) == vim.tbl_count(right)
+end
+
+-- Watchers can report only a directory for subtree imports, moves, or deletes.
+-- A vanished directory has no stat; indexed descendants retain that evidence.
+local function affects_directory(path, rows)
   local stat = vim.uv.fs_stat(path)
   if stat and stat.type == "directory" then
     return true
@@ -250,14 +280,7 @@ local index = volatile.vault_index {
     return context.version
   end,
   matches = function(_, events, context)
-    for _, event in ipairs(events) do
-      for _, path in ipairs(event_paths(event)) do
-        if path and in_vault(normalize(path), context.vault) then
-          return true
-        end
-      end
-    end
-    return false
+    return next(event_paths(events, context)) ~= nil
   end,
   build = function(context, done)
     local state = { cancelled = false, request = nil }
@@ -277,56 +300,37 @@ local index = volatile.vault_index {
     end
   end,
   update = function(value, events, context)
-    -- Ready indexes are updated in place. Consumers caching a derived snapshot
-    -- need to distinguish two revisions of the same rows table.
-    value.generation = (value.generation or 0) + 1
-    for _, event in ipairs(events) do
-      for _, path in ipairs(event_paths(event)) do
-        if affects_directory(path, value.rows, context) then
-          -- The volatile index invalidates this snapshot and shares the next
-          -- asynchronous scan with every waiting workspace.
-          return false
-        end
+    local paths = event_paths(events, context)
+    for path in pairs(paths) do
+      if affects_directory(path, value.rows) then
+        -- Invalidate and share one asynchronous rescan with all waiters.
+        return false
       end
     end
-    local FileChangeType = vim.lsp.protocol.FileChangeType
-    for _, event in ipairs(events) do
-      if event.type == "renamed" then
-        if event.old_path then
-          value.rows[normalize(event.old_path)] = nil
-        end
-        if event.new_path then
-          local new_path = normalize(event.new_path)
-          value.rows[new_path] = build_row(new_path, context)
-        end
-      else
-        local path = event.path and normalize(event.path) or nil
-        if path then
-          if event.type == "deleted" or event.type == FileChangeType.Deleted then
-            value.rows[path] = nil
-          elseif
-            event.type == "created"
-            or event.type == "changed"
-            or event.type == FileChangeType.Created
-            or event.type == FileChangeType.Changed
-          then
-            value.rows[path] = build_row(path, context)
-          end
-        end
+    local changed = false
+    for path, present in pairs(paths) do
+      local row = present and M._build_row(path, context) or nil
+      if not same_value(value.rows[path], row) then
+        value.rows[path] = row
+        changed = true
       end
+    end
+    if changed then
+      value.generation = (value.generation or 0) + 1
     end
     return true
   end,
 }
 
--- Raw Base completion can warm this index before a new .base exists and
--- before the filename index is even loaded. Apply the local write to each
--- matching snapshot without waiting for (or requiring) a file watcher.
+-- A write removes the unsaved overlay. Refresh the underlying row before
+-- the next query, even if a watcher is late or unavailable.
 vim.api.nvim_create_autocmd("BufWritePost", {
   group = vim.api.nvim_create_augroup("obsidian.index.files", { clear = true }),
-  pattern = "*.[bB][aA][sS][eE]",
   callback = function(args)
-    index:handle { { type = "changed", path = args.match } }
+    local ext = extension(args.match)
+    if markdown_extensions[ext] or ext == "base" then
+      index:handle { { type = "changed", path = args.match } }
+    end
   end,
 })
 

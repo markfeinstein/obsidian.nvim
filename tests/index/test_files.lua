@@ -42,9 +42,9 @@ local function write(rel, lines)
 end
 
 local function get()
-  local result, failure, completed
-  files.get(function(rows, err)
-    result, failure, completed = rows, err, true
+  local result, failure, completed, generation
+  files.get(function(rows, err, revision)
+    result, failure, completed, generation = rows, err, true, revision
   end)
   assert(
     vim.wait(5000, function()
@@ -53,7 +53,7 @@ local function get()
     "timed out waiting for all-files index"
   )
   assert(result, failure)
-  return result
+  return result, generation
 end
 
 T["builds a cold index asynchronously and yields while parsing"] = function()
@@ -215,6 +215,60 @@ T["updates ready rows from shared watched-file events"] = function()
   vim.fn.delete(attachment)
   watchfiles.handle { { path = attachment, type = vim.lsp.protocol.FileChangeType.Deleted } }
   eq(nil, files.peek()[attachment])
+end
+
+for _, ext in ipairs { "md", "markdown", "qmd", "Md" } do
+  T["indexes ." .. ext .. " on write without waiting for a watcher and coalesces its echo"] = function()
+    local path = write("Task." .. ext, { "---", "status: old", "---" })
+    local rows, initial = get()
+    eq("old", rows[path].properties.status)
+    local buf = vim.fn.bufadd(path)
+    vim.fn.bufload(buf)
+    vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "status: new" })
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd "silent write"
+    end)
+    vim.api.nvim_buf_delete(buf, {})
+    local saved = files.peek()[path]
+    eq("new", saved.properties.status)
+    eq(initial + 1, select(2, get()))
+
+    watchfiles.handle {
+      { path = path, type = vim.lsp.protocol.FileChangeType.Deleted },
+      { path = path, type = vim.lsp.protocol.FileChangeType.Created },
+    }
+    watchfiles.handle { { path = path, type = "changed" } }
+    eq(true, files.peek()[path] == saved)
+    eq(initial + 1, select(2, get()))
+  end
+end
+
+T["ignores excluded and missing file events without advancing the generation"] = function()
+  write("Task.md", { "body" })
+  local rows, initial = get()
+  for _, rel in ipairs { ".obsidian/workspace.json", ".git/config", "ignored/A.md" } do
+    watchfiles.handle { { path = write(rel, { "ignored" }), type = "created" } }
+  end
+  watchfiles.handle { { path = root .. "/missing", type = "deleted" } }
+  local current, generation = get()
+  eq(true, rows == current)
+  eq(initial, generation)
+  eq(1, vim.tbl_count(current))
+end
+
+T["rechecks equal-stat watcher events including empty YAML collection shapes"] = function()
+  local path = write("Task.md", { "---", "items: []", "---" })
+  local rows, initial = get()
+  local stat = rows[path].stat
+  files._build_row = function(...)
+    local row = original_build_row(...)
+    row.stat = stat
+    return row
+  end
+  write("Task.md", { "---", "items: {}", "---" })
+  watchfiles.handle { { path = path, type = "changed" } }
+  eq(false, vim.islist(files.peek()[path].properties.items))
+  eq(initial + 1, select(2, get()))
 end
 
 T["handles renames and ignored destinations"] = function()
