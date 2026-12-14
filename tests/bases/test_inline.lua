@@ -141,6 +141,8 @@ error("inline result row not found")
   child.type_keys "<Esc>"
   child.lua "vim.lsp.buf.definition()"
   h.child_wait_for_buf_name(child, files["A/Other.md"])
+  eq(false, child.wo.winfixbuf)
+  eq(false, child.lua_get [[vim.v.errmsg:find("E1513", 1, true) ~= nil]])
   eq("", child.lua_get "vim.api.nvim_win_get_config(0).relative")
   eq(
     true,

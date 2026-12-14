@@ -1197,9 +1197,43 @@ function M.definition_path(buf, position)
   if not row or not row.path then
     return nil
   end
+  local float = vim.api.nvim_get_current_win()
+  local source = panel.sources[float]
   vim.schedule(function()
-    if panels_by_buf[buf] == panel then
-      return_to_source(panel)
+    if
+      not source
+      or panels_by_buf[buf] ~= panel
+      or vim.api.nvim_get_current_win() ~= float
+      or panel.sources[float] ~= source
+      or not return_to_source(panel)
+    then
+      return
+    end
+    -- 0.12's definition handler captures the requesting window, even
+    -- after we return to the source. Allow just the local LSP reply (queued
+    -- immediately after this callback) to switch it, then transfer the jump.
+    if vim.fn.has "nvim-0.13" == 0 and vim.api.nvim_win_is_valid(float) then
+      vim.wo[float].winfixbuf = false
+      vim.schedule(function()
+        if panel.sources[float] ~= source or not vim.api.nvim_win_is_valid(float) then
+          return
+        end
+        local dest = vim.api.nvim_win_get_buf(float)
+        if dest ~= buf then
+          vim.api.nvim_win_set_buf(float, buf)
+        end
+        vim.wo[float].winfixbuf = true
+        if
+          dest ~= buf
+          and vim.api.nvim_get_current_win() == source
+          and vim.api.nvim_win_get_buf(source) == panel.state.buf
+          and vim.api.nvim_buf_is_valid(dest)
+          and vim.api.nvim_buf_get_name(dest) == row.path
+        then
+          vim.api.nvim_win_set_buf(source, dest)
+          vim.api.nvim_win_set_cursor(source, { 1, 0 })
+        end
+      end)
     end
   end)
   return row.path
