@@ -80,7 +80,11 @@ local function compare_values(left, right)
     return 1
   elseif right == nil or right == vim.NIL then
     return -1
-  elseif type(left) == type(right) and (type(left) == "number" or type(left) == "string") then
+  elseif type(left) ~= type(right) then
+    -- A numeric comparison within numbers and lexical comparison across
+    -- types creates cycles (3 < 10 < "2" < 3). Order by type first.
+    return type(left) < type(right) and -1 or 1
+  elseif type(left) == "number" or type(left) == "string" then
     return left < right and -1 or 1
   else
     local left_text, right_text = display_value(left), display_value(right)
@@ -102,6 +106,33 @@ local function sort_properties(definition)
     end
   end
   return properties
+end
+
+local function view_properties(view, result_columns, sort)
+  local properties = {}
+  local function include(name)
+    if type(name) == "string" then
+      properties[name] = true
+    end
+  end
+  for _, column in ipairs(result_columns) do
+    include(column.property)
+  end
+  for _, property in ipairs(sort) do
+    include(property)
+  end
+  if type(view.groupBy) == "table" then
+    include(view.groupBy.property)
+  end
+  include(view.image)
+  if type(view.summaries) == "table" then
+    for property in pairs(view.summaries) do
+      include(property)
+    end
+  end
+  local names = vim.tbl_keys(properties)
+  table.sort(names)
+  return names
 end
 
 local function sort_value(row, property)
@@ -398,6 +429,7 @@ function Query:refresh()
     end
     local request = {}
     self.request = request
+    local sort = sort_properties(self.definition)
     request.cancel = worker.evaluate({
       global_filter = self.definition.filters,
       view_filter = self.definition.view.filters,
@@ -405,7 +437,8 @@ function Query:refresh()
       rows = rows,
       this_file = this_file,
       property_types = types_snapshot.evaluator_types,
-      sort_properties = sort_properties(self.definition),
+      sort_properties = sort,
+      view_properties = view_properties(self.definition.view, result_columns, sort),
     }, function(evaluated, err)
       if self.serial ~= serial or self.request ~= request then
         return

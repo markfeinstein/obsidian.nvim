@@ -678,4 +678,83 @@ T["preserves false formula values for display and grouping"] = function()
   eq("false", result.groups[1].label)
 end
 
+T["orders mixed YAML types independently of path order before grouping and limiting"] = function()
+  local values
+  source.collect = function(callback)
+    local items = {}
+    for i, rank in ipairs(values) do
+      items[i] = { path = tostring(i), note = { rank = rank }, file = {} }
+    end
+    callback(items, {})
+  end
+  worker.evaluate = function(_, cb)
+    cb { state = "current", matches = { { index = 0 }, { index = 1 }, { index = 2 } } }
+  end
+  for _, permutation in ipairs {
+    { 3, 10, "2" },
+    { 3, "2", 10 },
+    { 10, 3, "2" },
+    { 10, "2", 3 },
+    { "2", 3, 10 },
+    { "2", 10, 3 },
+  } do
+    values = permutation
+    for _, dir in ipairs { "ASC", "DESC" } do
+      local result
+      local spec = "{property: rank, direction: " .. dir .. "}"
+      local def = parsed { "views:", "  - type: table", "    sort: [" .. spec .. "]", "    groupBy: " .. spec }
+      local q = query.new(def, nil, function(r)
+        result = r
+      end)
+      q:refresh()
+      local expected = dir == "ASC" and { 3, 10, "2" } or { "2", 10, 3 }
+      eq(
+        expected,
+        vim.tbl_map(function(row)
+          return row.note.rank
+        end, result.rows)
+      )
+      eq(
+        expected,
+        vim.tbl_map(function(group)
+          return group.value
+        end, result.groups)
+      )
+      def.view.limit = 1
+      q:refresh()
+      eq(expected[1], result.rows[1].note.rank)
+    end
+  end
+end
+
+T["passes active properties including invisible formula dependencies to the worker"] = function()
+  source.collect = function(cb)
+    cb({}, {})
+  end
+  worker.evaluate = function(params, cb)
+    local properties = vim.deepcopy(params.view_properties)
+    table.sort(properties)
+    eq({ "formula.cover", "formula.group", "formula.name", "formula.rank", "formula.total" }, properties)
+    cb { state = "current", matches = {} }
+  end
+  query
+    .new(
+      parsed {
+        "views:",
+        "  - type: cards",
+        "    image: formula.cover",
+        "    order: [formula.name]",
+        "    sort: [{property: formula.rank}]",
+        "    groupBy: {property: formula.group}",
+        "    summaries:",
+        "      formula.total: Sum",
+        "  - type: table",
+        "    order: [formula.other]",
+      },
+      nil,
+      function() end
+    )
+    :refresh()
+end
+
 return T
