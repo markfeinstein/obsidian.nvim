@@ -19,6 +19,41 @@ end
 ]],
 }
 
+T["previews a named draft and switches to the saved definition on write"] = function()
+  local paths = h.child_mock_vault_contents(child, { ["One.md"] = "one" })
+  local path = vim.fs.dirname(paths["One.md"]) .. "/Draft.base"
+  child.lua [[vim.cmd.runtime "plugin/obsidian.lua"]]
+  child.cmd("edit " .. vim.fn.fnameescape(path))
+  local raw = child.api.nvim_get_current_buf()
+  child.api.nvim_buf_set_lines(raw, 0, -1, false, { "views: [{type: table, name: Draft}]" })
+  eq(true, child.lua_get [[require("obsidian.bases.resolver").resolve("Draft.base") == nil]])
+  child.cmd "Obsidian bases"
+  h.child_wait(
+    child,
+    [[
+    local s = require("obsidian.bases.workspace").get(0)
+    return s and s.result and s.result.status == "ready" and s.result.view_name == "Draft"
+  ]]
+  )
+  eq(
+    "buffer",
+    child.lua_get [[require("obsidian.bases.workspace").get(0).result.comparison_snapshot.definition_revision_kind]]
+  )
+  eq(0, vim.fn.filereadable(path))
+  child.api.nvim_buf_set_lines(raw, 0, -1, false, { "views: [{type: table, name: Changed}]" })
+  child.lua(("vim.api.nvim_exec_autocmds('TextChanged', { buffer = %d })"):format(raw))
+  h.child_wait(child, [[return require("obsidian.bases.workspace").get(0).result.view_name == "Changed"]])
+  child.lua(("vim.api.nvim_buf_call(%d, function() vim.cmd.write() end)"):format(raw))
+  h.child_wait(
+    child,
+    [[
+    local result = require("obsidian.bases.workspace").get(0).result
+    return result.status == "ready" and result.comparison_snapshot.definition_revision_kind == "disk"
+  ]]
+  )
+  eq(1, vim.fn.filereadable(path))
+end
+
 T["truncates cells by display width"] = function()
   local truncate = require("obsidian.bases.workspace")._truncate
   eq("plain", truncate("plain", 5))

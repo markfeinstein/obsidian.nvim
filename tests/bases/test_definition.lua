@@ -252,4 +252,25 @@ T["shortest targets"]["bound fallback searches without accepting a partial match
   eq(root .. "/Area/Projects.base", resolver.resolve("Projects.base", { source_path = root .. "/Notes/Home.md" }).path)
 end
 
+T["shortest targets"]["drafts require an allowed real parent and pin the original buffer"] = function()
+  local original_buf = vim.api.nvim_get_current_buf()
+  local function draft(path)
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, path)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "views: [{type: list}]" })
+    vim.api.nvim_set_current_buf(buf)
+    local spec = resolver.resolve(nil)
+    vim.api.nvim_set_current_buf(original_buf)
+    vim.api.nvim_buf_delete(buf, { force = true })
+    return spec
+  end
+  vim.fn.mkdir(root .. "/private")
+  assert(vim.uv.fs_symlink(outside, root .. "/Escape"))
+  eq(nil, draft(root .. "/private/Draft.base"))
+  eq(nil, draft(root .. "/Escape/Draft.base"))
+  eq(nil, draft(root .. "/Missing/Draft.base"))
+  local spec = assert(draft(root .. "/Notes/Draft.base"))
+  eq(nil, spec.load())
+end
+
 return T

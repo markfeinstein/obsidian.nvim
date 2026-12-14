@@ -81,6 +81,28 @@ local function resolve_path(target, source_path, scope)
   return nil, "Base not found: " .. target
 end
 
+local function parse_buffer(bufnr, path, view)
+  return definition.parse(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), {
+    path = path,
+    identity = path,
+    revision = vim.api.nvim_buf_get_changedtick(bufnr),
+    view = view,
+  })
+end
+
+-- Only a direct, targetless command may preview a missing leaf. Never
+-- resolve a link, a discarded draft or a replacement buffer this way.
+local function draft_eligible(buf, path, scope)
+  local parent = vim.uv.fs_stat(vim.fs.dirname(path))
+  return vim.api.nvim_buf_is_loaded(buf)
+    and vim.bo[buf].buftype == ""
+    and vim.fs.normalize(vim.api.nvim_buf_get_name(buf)) == path
+    and parent
+    and parent.type == "directory"
+    and not vim.uv.fs_lstat(path)
+    and require("obsidian.index.files").path_filter(vault_scope.index_opts(scope))(path)
+end
+
 ---@param path string
 ---@param view string|integer|nil
 ---@param scope obsidian.bases.VaultScope|nil
@@ -94,12 +116,7 @@ function M.load(path, view, scope)
   end
   local bufnr = buffer.find(path)
   if bufnr and vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].modified then
-    return definition.parse(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), {
-      path = path,
-      identity = path,
-      revision = vim.api.nvim_buf_get_changedtick(bufnr),
-      view = view,
-    })
+    return parse_buffer(bufnr, path, view)
   end
   return definition.from_file(path, { view = view })
 end
@@ -126,7 +143,7 @@ function M.resolve(target, opts)
   then
     return nil, "Base source context is outside the vault: " .. source_path
   end
-  local path, view
+  local path, view, draft
   if target and vim.trim(target) ~= "" then
     local raw_path
     raw_path, view = split_target(target)
@@ -136,10 +153,16 @@ function M.resolve(target, opts)
       return nil, resolve_err
     end
   elseif is_base(source_path) then
-    local resolve_err
-    path, resolve_err = resolve_path(source_path, nil, scope)
-    if not path then
-      return nil, resolve_err
+    local current = vim.api.nvim_get_current_buf()
+    local normalized = vim.fs.normalize(source_path)
+    if draft_eligible(current, normalized, scope) then
+      path, draft = normalized, current
+    else
+      local resolve_err
+      path, resolve_err = resolve_path(source_path, nil, scope)
+      if not path then
+        return nil, resolve_err
+      end
     end
   else
     return nil, "no .base file or Base target was provided"
@@ -152,6 +175,13 @@ function M.resolve(target, opts)
     context_path = context_path,
     scope = vault_scope.copy(scope),
     load = function(selection)
+      if draft and not vim.uv.fs_lstat(path) then
+        if not draft_eligible(draft, path, scope) then
+          return nil, "Base draft is no longer available: " .. path
+        end
+        return parse_buffer(draft, path, selection)
+      end
+      draft = nil
       return M.load(path, selection or view, scope)
     end,
   }
