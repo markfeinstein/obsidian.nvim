@@ -47,4 +47,32 @@ assert(not bases.open("Missing.base"))
   end
 end
 
+local function bases_health(paths)
+  child.lua([[require("obsidian.bases.worker")._set_paths(...)]], { paths })
+  child.cmd "checkhealth obsidian"
+  h.child_wait(child, [[return vim.fn.search("^\\[Compatibility\\]", "nw") > 0]], { desc = "obsidian health report" })
+  local report = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  local section = assert(report:match "%[Bases %(optional%)%](.-)%[Audio recorder%]")
+  eq(nil, section:find("ERROR", 1, true))
+  return section
+end
+
+T["checkhealth reports the installed version rather than the pin and notices manifest changes"] = function()
+  local files = h.child_mock_vault_contents(child, { ["package.json"] = '{"version":"9.8.7"}' })
+  local path = files["package.json"]
+  local health = bases_health { dependency = path }
+  eq(true, health:find("runtime/obsidian-bases-worker.mjs", 1, true) ~= nil)
+  eq(true, health:find("obsidian-bases-expression: 9.8.7 (expected", 1, true) ~= nil)
+  eq(true, health:find("npm install --ignore-scripts", 1, true) ~= nil)
+  h.write("invalid manifest", path)
+  eq("unknown", child.lua_get [[require("obsidian.bases.worker").status().version]])
+end
+
+T["checkhealth gives non-fatal guidance without Node, worker or package"] = function()
+  local health = bases_health { node = "", worker = "/missing/worker.mjs", dependency = "/missing/package.json" }
+  eq(true, health:find("Node.js not found", 1, true) ~= nil)
+  eq(true, health:find("worker not found", 1, true) ~= nil)
+  eq(true, health:find("npm install --ignore-scripts", 1, true) ~= nil)
+end
+
 return T

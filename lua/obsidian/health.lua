@@ -125,6 +125,33 @@ local commit = function()
   return out
 end
 
+local function check_bases()
+  start "Bases (optional)"
+  local status = require("obsidian.bases.worker").status()
+  local paths = status.paths
+  if paths.node ~= "" then
+    local node = get_exe_info(paths.node)
+    ok_f("Node.js: %s (%s)", node.version, paths.node)
+  else
+    info "Node.js not found. Install Node.js on PATH as `node` to evaluate Bases."
+  end
+
+  if paths.worker then
+    ok_f("Worker: %s", paths.worker)
+  else
+    warn "Bases worker not found. Check that runtime/obsidian-bases-worker.mjs is installed with obsidian.nvim."
+  end
+
+  local install = "Run `npm install --ignore-scripts` in the obsidian.nvim plugin directory."
+  if not paths.dependency then
+    info("obsidian-bases-expression not installed. " .. install)
+  elseif status.version ~= status.expected_version then
+    warn_f("obsidian-bases-expression: %s (expected %s). %s", status.version, status.expected_version, install)
+  else
+    ok_f("obsidian-bases-expression: %s (%s)", status.version, paths.dependency)
+  end
+end
+
 function M.check()
   local os = runtime.get_os()
   neovim "0.12.2"
@@ -178,6 +205,8 @@ function M.check()
 
   start "Dependencies"
   has_executable("rg", false)
+
+  check_bases()
 
   start "Audio recorder"
   has_one_of_executable({

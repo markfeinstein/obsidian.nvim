@@ -74,17 +74,25 @@ local function terminate_process(err)
   fail_pending(err)
 end
 
+---@class obsidian.bases.RuntimePaths
+---@field node string
+---@field worker string?
+---@field dependency string?
+
+---@return obsidian.bases.RuntimePaths
 local function runtime_paths()
   local worker_path = overrides.worker
   if not worker_path then
     worker_path = vim.api.nvim_get_runtime_file("runtime/obsidian-bases-worker.mjs", false)[1]
   end
   local root = worker_path and vim.fs.dirname(vim.fs.dirname(worker_path)) or nil
+  local dependency = overrides.dependency
+    or (root and vim.fs.joinpath(root, "node_modules", "obsidian-bases-expression", "package.json"))
+  local node = overrides.node or vim.fn.exepath "node"
   return {
-    node = overrides.node or vim.fn.exepath "node",
-    worker = worker_path,
-    dependency = overrides.dependency
-      or (root and vim.fs.joinpath(root, "node_modules", "obsidian-bases-expression", "package.json") or nil),
+    node = vim.fn.executable(node) == 1 and node or "",
+    worker = worker_path and vim.fn.filereadable(worker_path) == 1 and worker_path or nil,
+    dependency = dependency and vim.fn.filereadable(dependency) == 1 and dependency or nil,
   }
 end
 
@@ -93,26 +101,47 @@ local function request_timeout()
   return math.max(1, math.floor(tonumber(overrides.request_timeout) or DEFAULT_REQUEST_TIMEOUT))
 end
 
+-- Query refreshes ask for the backend version, so only parse changed manifests.
+local manifest_cache = {}
+local function installed_version(path)
+  local stat = path and vim.uv.fs_stat(path)
+  if not stat or stat.type ~= "file" then
+    return "unknown"
+  end
+  local revision = table.concat({ path, stat.ino, stat.size, stat.mtime.sec, stat.mtime.nsec }, ":")
+  if manifest_cache.revision ~= revision then
+    local ok, manifest = pcall(function()
+      return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
+    end)
+    local version = ok and type(manifest) == "table" and manifest.version
+    manifest_cache = {
+      revision = revision,
+      version = type(version) == "string" and version ~= "" and version or "unknown",
+    }
+  end
+  return manifest_cache.version
+end
+
+---@param paths obsidian.bases.RuntimePaths
 ---@return boolean
 ---@return obsidian.bases.WorkerError|nil
-local function available()
-  local paths = runtime_paths()
+local function available(paths)
   if paths.node == "" then
     return false, { kind = "missing_runtime", message = "Node.js is not available" }
   end
   if not compat.capabilities().system then
     return false, { kind = "missing_runtime", message = "vim.system() is not available" }
   end
-  if not paths.worker or not vim.uv.fs_stat(paths.worker) then
+  if not paths.worker then
     return false, { kind = "missing_runtime", message = "Bases evaluator worker was not found" }
   end
-  if not paths.dependency or not vim.uv.fs_stat(paths.dependency) then
+  if not paths.dependency then
     return false,
       {
         kind = "missing_runtime",
         message = "obsidian-bases-expression@"
           .. PACKAGE_VERSION
-          .. " is not installed; run npm install in the plugin directory",
+          .. " is not installed; run npm install --ignore-scripts in the plugin directory",
       }
   end
   return true, nil
@@ -148,11 +177,11 @@ local function ensure_process()
   if process then
     return true, nil
   end
-  local ok, err = available()
+  local paths = runtime_paths()
+  local ok, err = available(paths)
   if not ok then
     return false, err
   end
-  local paths = runtime_paths()
   process_generation = process_generation + 1
   local generation = process_generation
   local stdout_buffer = ""
@@ -199,13 +228,16 @@ local function ensure_process()
   return true, nil
 end
 
----@return { available: boolean, name: string, version: string, error: obsidian.bases.WorkerError? }
+---@return { available: boolean, name: string, version: string, expected_version: string, paths: obsidian.bases.RuntimePaths, error: obsidian.bases.WorkerError? }
 function M.status()
-  local ok, err = available()
+  local paths = runtime_paths()
+  local ok, err = available(paths)
   return {
     available = ok,
     name = "local-node",
-    version = PACKAGE_VERSION,
+    version = installed_version(paths.dependency),
+    expected_version = PACKAGE_VERSION,
+    paths = paths,
     error = err,
   }
 end
