@@ -228,6 +228,10 @@ local function enrich_outgoing(row, lookup, vault)
         path = outgoing.target,
         resolvedPath = target_path and relative_path(target_path, vault) or nil,
       }
+      if target_path then
+        row.link_targets = row.link_targets or {}
+        row.link_targets[outgoing.kind .. ":" .. outgoing.target] = target_path
+      end
       row.file.links[#row.file.links + 1] = link
       if outgoing.embed then
         row.file.embeds[#row.file.embeds + 1] = link

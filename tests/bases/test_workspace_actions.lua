@@ -214,4 +214,38 @@ views:
   )
 end
 
+for _, value in ipairs { "[[Folder/Target|Owner]]", "[Owner](Target.md)", '["[[Folder/Target]]"]' } do
+  T["opens a link cell instead of the row for " .. value] = function()
+    local paths = open {
+      ["Tasks.base"] = [[filters: 'file.name == "Task"'
+views:
+  - type: table
+    order: [owner, file.name]
+]],
+      ["Folder/Task.md"] = "---\nowner: " .. (value:sub(1, 2) == '["' and value or "'" .. value .. "'") .. "\n---",
+      ["Folder/Target.md"] = "correct",
+      ["Target.md"] = "wrong",
+    }
+    eq(true, child.lua_get [[vim.fn.maparg("<2-LeftMouse>", "n", false, true).buffer == 1]])
+    child.type_keys "<CR>"
+    h.child_wait_for_buf_name(child, paths["Folder/Target.md"])
+  end
+end
+
+T["never follows ambiguous link properties to a guessed file"] = function()
+  open {
+    ["Tasks.base"] = [[filters: 'file.name == "Task"'
+views:
+  - type: table
+    order: [owner]
+]],
+    ["Task.md"] = "---\nowner: '[[Target]]'\n---",
+    ["A/Target.md"] = "A",
+    ["B/Target.md"] = "B",
+  }
+  local buf = child.api.nvim_get_current_buf()
+  child.type_keys "<CR>"
+  eq(buf, child.api.nvim_get_current_buf())
+end
+
 return T

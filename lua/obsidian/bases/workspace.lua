@@ -822,29 +822,6 @@ local function jump_group(state, direction)
   return false
 end
 
-local function open_row(state)
-  local card = active_card_under_cursor(state)
-  if card then
-    clear_image(state)
-    clear_thumbnails(state)
-    vim.wo.wrap = state.original_wrap
-    vim.wo.cursorline = state.original_cursorline
-    vim.cmd.edit(vim.fn.fnameescape(card.row.path))
-    return
-  end
-  if toggle_group(state) then
-    return
-  end
-  local path = state.line_paths[vim.api.nvim_win_get_cursor(0)[1]]
-  if path then
-    clear_image(state)
-    clear_thumbnails(state)
-    vim.wo.wrap = state.original_wrap
-    vim.wo.cursorline = state.original_cursorline
-    vim.cmd.edit(vim.fn.fnameescape(path))
-  end
-end
-
 local function cell_under_cursor(state)
   local card = active_card_under_cursor(state)
   if card then
@@ -862,6 +839,37 @@ local function cell_under_cursor(state)
     end
   end
   return row, nil
+end
+
+local function open_path(state, path)
+  clear_image(state)
+  clear_thumbnails(state)
+  vim.wo.wrap = state.original_wrap
+  vim.wo.cursorline = state.original_cursorline
+  vim.cmd.edit(vim.fn.fnameescape(path))
+end
+
+local function open_row(state)
+  if toggle_group(state) then
+    return
+  end
+  local row, column = cell_under_cursor(state)
+  if not row then
+    return
+  end
+  if column and state.result.status ~= "refreshing" then
+    local before = state.result
+    if
+      require("obsidian.bases.links").follow(row, column.property, state.scope, function(path)
+        if states[state.buf] == state and vim.api.nvim_get_current_buf() == state.buf and state.result == before then
+          open_path(state, path)
+        end
+      end)
+    then
+      return
+    end
+  end
+  open_path(state, row.path)
 end
 
 local function editable_table(result)
@@ -1214,6 +1222,13 @@ local function install_actions(state)
   vim.keymap.set("n", "<CR>", function()
     open_row(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: open note" }))
+  vim.keymap.set("n", "<2-LeftMouse>", function()
+    local mouse = vim.fn.getmousepos()
+    if mouse.line > 0 and mouse.winid == vim.api.nvim_get_current_win() then
+      vim.api.nvim_win_set_cursor(mouse.winid, { mouse.line, math.max(0, mouse.column - 1) })
+      open_row(state)
+    end
+  end, vim.tbl_extend("force", opts, { desc = "Bases: open link or row" }))
   vim.keymap.set("n", "e", function()
     edit_cell(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: edit property" }))
