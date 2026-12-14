@@ -123,6 +123,17 @@ vim.api.nvim_create_autocmd("FileType", {
       end
 
       exec_autocmds "ObsidianNoteWritePre"
+      -- Only skip default regeneration for the exact revision patched by Bases.
+      -- An intervening edit (including a pre-write hook) or custom policy wins.
+      local patch = vim.b[ev.buf].obsidian_bases_patch
+      if
+        patch
+        and patch.tick == vim.api.nvim_buf_get_changedtick(ev.buf)
+        and patch.path == vim.api.nvim_buf_get_name(ev.buf)
+        and vim.deep_equal(Obsidian.opts.frontmatter, require("obsidian.config.default").frontmatter)
+      then
+        return
+      end
       local note = Note.from_buffer(ev.buf)
       if not vim.b[ev.buf].obsidian_help then
         pcall(function()
@@ -138,6 +149,7 @@ vim.api.nvim_create_autocmd("FileType", {
       if not vim.b[ev.buf].obsidian_buffer then
         return
       end
+      vim.b[ev.buf].obsidian_bases_patch = nil
       exec_autocmds "ObsidianNoteWritePost"
     end)
   end,

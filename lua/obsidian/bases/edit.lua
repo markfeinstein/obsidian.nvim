@@ -472,12 +472,14 @@ local function apply_patch(target, property, value, range, replacement)
     end
     vim.api.nvim_buf_set_lines(bufnr, range.start_row, range.end_row, false, replacement)
   end
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  vim.b[bufnr].obsidian_bases_patch = { tick = tick, path = vim.api.nvim_buf_get_name(bufnr) }
   return {
     bufnr = bufnr,
     property = property,
     old_value = old_value,
     new_value = value,
-    changedtick = vim.api.nvim_buf_get_changedtick(bufnr),
+    changedtick = tick,
     changed = true,
     inserted = old_value == nil or nil,
   },
