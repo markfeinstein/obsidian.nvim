@@ -49,6 +49,7 @@ T["searches named views, previews matching results and disposes on selection"] =
   ]]
   )
   eq(false, child.lua_get "vim.api.nvim_buf_is_valid(preview)")
+  eq("n", child.fn.mode())
 end
 
 return T

@@ -97,6 +97,7 @@ local function show(items, vault)
     end,
     preview_item = update,
   }, function(choices)
+    vim.cmd.stopinsert()
     cancel()
     if vim.api.nvim_buf_is_valid(preview) then
       vim.api.nvim_buf_delete(preview, { force = true })
@@ -114,8 +115,7 @@ end
 
 function M.open()
   local origin = vim.api.nvim_get_current_buf()
-  local state = require("obsidian.bases.workspace").get(origin)
-  local vault = state and state.scope or scope.capture(vim.api.nvim_buf_get_name(origin))
+  local vault = scope.current()
   if not vault then
     return
   end

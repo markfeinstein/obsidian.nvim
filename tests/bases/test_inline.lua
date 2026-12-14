@@ -357,6 +357,21 @@ T["Enter focuses the first result, q returns to the embed, and Enter opens the s
   eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
 end
 
+T["commands in a focused panel inherit the vault pinned by its source"] = function()
+  open_queue "![[Queue.base]]"
+  child.type_keys "<CR>"
+  eq("obsidian-bases-inline", child.bo.filetype)
+  eq(true, child.lua_get [[require("obsidian.bases.scope").current() == panel.scope]])
+  child.lua [[
+    local pending = require("obsidian.bases.pending")
+    local old = pending.show
+    pending.show = function(vault) pending_scope = vault end
+    vim.cmd "Obsidian bases --pending"
+    pending.show = old
+  ]]
+  eq(true, child.lua_get "pending_scope == panel.scope")
+end
+
 T["e edits the selected grouped table cell in the note buffer only"] = function()
   local files = open_queue "![[Queue.base]]"
   local base = vim.fn.readfile(files["Queue.base"])

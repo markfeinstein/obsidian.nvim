@@ -5,8 +5,7 @@ return function(data)
     return
   end
   if data.args == "--pending" then
-    local state = require("obsidian.bases.workspace").get(0)
-    local scope = state and state.scope or require("obsidian.bases.scope").capture(vim.api.nvim_buf_get_name(0))
+    local scope = require("obsidian.bases.scope").current()
     if scope then
       require("obsidian.bases.pending").show(scope)
     end

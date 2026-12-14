@@ -1124,6 +1124,11 @@ function M.get(buf)
   return states[buf]
 end
 
+function M.panel_scope(buf)
+  local panel = panels_by_buf[buf]
+  return panel and panel.scope
+end
+
 ---@return obsidian.bases.InlineItem?
 function M.at_cursor()
   local state = M.get(0)

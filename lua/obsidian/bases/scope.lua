@@ -70,6 +70,21 @@ function M.capture(source_path)
   return M.new(vault, current_options(workspace))
 end
 
+-- Synthetic result buffers do not belong to the currently active workspace.
+function M.current()
+  local workspace = package.loaded["obsidian.bases.workspace"]
+  local state = workspace and workspace.get(0)
+  if state then
+    return state.scope
+  end
+  local inline = package.loaded["obsidian.bases.inline"]
+  local pinned = inline and inline.panel_scope(vim.api.nvim_get_current_buf())
+  if pinned then
+    return pinned
+  end
+  return M.capture(vim.api.nvim_buf_get_name(0))
+end
+
 ---@param scope obsidian.bases.VaultScope
 ---@return obsidian.bases.VaultScope
 function M.copy(scope)
