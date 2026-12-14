@@ -161,6 +161,35 @@ T["LSP rename returns an ID patch, never saves unrelated edits and does not patc
   eq({ "[[Fresh]]" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
 end
 
+T["LSP rename publishes verified cache moves, never a preview"] = function()
+  open({ ["Original.md"] = "# Title", ["Link.md"] = "[[Original]]" }, "Link.md")
+  child.lua [[
+    cache = require("obsidian.cache")
+    cache.setup {enabled = true, backend = "memory"}
+    old, new = tostring(Obsidian.dir / "Original.md"), tostring(Obsidian.dir / "Moved.md")
+    moves = 0
+    require("obsidian.lsp.watchfiles").register_handler(function(events)
+      for _, ev in ipairs(events) do
+        if ev.type == "renamed" and ev.old_path == old and ev.new_path == new then moves = moves + 1 end
+      end
+    end)
+  ]]
+  h.child_wait(child, [[return cache.is_ready() and cache.notes.find(old) ~= nil]])
+  for _, apply in ipairs { false, true } do
+    local result = h.child_await(
+      child,
+      ([[
+      require("obsidian.lsp.server")({}).request("textDocument/rename", {newName = "Moved"}, function(err, edit)
+        assert(not err and edit)
+        if %s then vim.lsp.util.apply_workspace_edit(edit, "utf-8") end
+        vim.schedule(function() done({moves, cache.notes.find(old) ~= nil, cache.notes.find(new) ~= nil}) end)
+      end)
+    ]]):format(tostring(apply))
+    )
+    eq(apply and { 1, false, true } or { 0, true, false }, result)
+  end
+end
+
 T["scheduled LSP rename rechecks the destination before handing off edits"] = function()
   local root = child.Obsidian.dir
   open({ ["First.md"] = "body", ["Link.md"] = "[[First]]" }, "Link.md")

@@ -37,13 +37,15 @@ Use `vim.lsp.buf.rename()` or default neovim mapping `grn` to rename the element
 | A tag `#a/b`, inline or in `tags:`           | The tag and every tag below it (`a/b/c`) in the whole vault. Renaming onto an existing tag merges the two                                     |
 | A link to an attachment                      | The attachment file and every reference to it, keeping its extension when the new name has none                                               |
 
-A block id or heading that already exists in the note is refused, and so is a heading that is not unique in the note. After a tag merge a note can list the same tag twice in its frontmatter. Only renaming a note or an attachment renames a file, and no rename adds frontmatter fields.
+A block id or heading that already exists in the note is refused, and so is a heading that is not unique in the note. After a tag merge a note can list the same tag twice in its frontmatter. Only renaming a note or an attachment renames a file.
 
-To rename the note of the current buffer, wherever the cursor is, use `:Obsidian rename [NEWNAME]`.
+To rename the current file regardless of cursor position, use `:Obsidian rename [NEWNAME]`. The command preserves `.md`, `.markdown`, `.qmd` and `.base` extensions. For Markdown notes it updates the ID in place when frontmatter is enabled, or initializes frontmatter if absent. It never adds Markdown frontmatter to a Base. A link to a Base must include `.base`; a named view and any display alias are preserved.
+
+Save the source and affected references first. A file rename stops if the destination exists, a participant changed, or an affected buffer has unsaved edits. Neither command nor LSP rename runs `:wall`. The command writes clean references that it updates. LSP file rename moves the file but leaves reference edits in buffers for you to review and write.
 
 ## Auto Rename
 
-When a `.md` file is renamed (e.g. via a file explorer or `:mv`), the LSP server detects the rename and updates all links pointing to that note across your vault.
+When a file explorer sends `workspace/didRenameFiles` for a folder or a supported note or Base, the server prepares the reference changes together for each vault. This keeps edits to multiple links on the same line aligned.
 
 By default you will be prompted to confirm before links are updated. To apply updates automatically without confirmation, set:
 

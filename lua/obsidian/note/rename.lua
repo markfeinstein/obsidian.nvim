@@ -331,7 +331,6 @@ M.rename = function(note, new_name, opts, callback)
         note.id = stem
         note.path = Path.new(new_path)
         note.bufnr = state.files[old_path].buf
-        require("obsidian.cache").notes.rename(old_path, new_path)
       end
       log.info("renamed " .. meta.count .. " reference(s) across " .. vim.tbl_count(meta.path_lookup) .. " file(s)")
       if callback then

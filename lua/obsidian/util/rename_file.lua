@@ -18,6 +18,7 @@ local M = {}
 ---@field buf integer?
 ---@field tick integer?
 ---@field references_only boolean?
+---@field reference_paths {old_path:string,new_path:string}[]?
 ---@field files table<string, {buf: integer, tick: integer, revision: table, lines: string[]}>
 
 local function loaded(path)
@@ -46,9 +47,15 @@ end
 
 -- Ripgrep cannot see newly added links. Check unlisted buffers too, including
 -- pending Bases edits; never save them to make a disk search current.
-local function dirty_reference(root, old_path)
-  local name = Path.new(old_path)
-  local term = (filetypes.kind(old_path) == "note" and name.suffix ~= ".base" and name.stem or name.name):lower()
+local function dirty_reference(state)
+  local root, terms = state.root, {}
+  for _, pair in ipairs(state.reference_paths or { state }) do
+    local name = Path.new(pair.old_path)
+    terms[name.name:lower()] = true
+    if filetypes.kind(pair.old_path) == "note" and name.suffix ~= ".base" then
+      terms[name.stem:lower()] = true
+    end
+  end
   for _, buf in ipairs(api.nvim_list_bufs()) do
     local path = api.nvim_buf_get_name(buf)
     if
@@ -61,7 +68,7 @@ local function dirty_reference(root, old_path)
         for _, ref in ipairs(require("obsidian.parse.refs").extract(line)) do
           if ref.kind == "wiki" or ref.kind == "markdown" then
             local target = vim.fs.basename(uri.decode(ref.target)):lower()
-            if target == term or target == name.name:lower() then
+            if terms[target] then
               return path
             end
           end
@@ -200,7 +207,7 @@ function M.validate(state)
       return "File changed during rename: " .. path
     end
   end
-  local dirty = dirty_reference(state.root, state.old_path)
+  local dirty = dirty_reference(state)
   if dirty then
     return "Save modified references before renaming: " .. dirty
   end
@@ -236,6 +243,25 @@ function M.run(state, apply)
     preserve_document(source.buf, state.new_path, apply)
   else
     apply()
+  end
+  -- Returning a WorkspaceEdit does not imply that the LSP client applied
+  -- it. Only announce the move after observing the actual renamed buffer
+  -- (or the original attachment inode), never during preview or refusal.
+  if state.references_only or vim.uv.fs_lstat(state.old_path) then
+    return
+  end
+  local dest = revision(state.new_path)
+  if
+    dest
+    and fs_util.is_real_subpath(state.new_path, state.root)
+    and (
+      (source and matches(source.buf, state.new_path))
+      or (not source and state.revision and dest.dev == state.revision.dev and dest.ino == state.revision.ino)
+    )
+  then
+    require("obsidian.lsp.watchfiles").handle {
+      { type = "renamed", old_path = state.old_path, new_path = state.new_path },
+    }
   end
 end
 

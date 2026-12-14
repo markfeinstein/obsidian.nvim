@@ -60,7 +60,7 @@ Both functions accept the same `opts` table:
 
 `require("obsidian.attachment").rename(reference, new_name, opts, callback)` resolves an existing attachment, renames it, and updates wiki and Markdown references that resolve to it. If `new_name` has no extension, the existing extension is retained.
 
-Set `opts.apply = false` to receive the generated workspace edit without applying it. A callback is required in that mode.
+Close any loaded attachment buffer and save modified references first. The direct API writes only affected references, not other open buffers. Set `opts.apply = false` to receive the generated workspace edit without applying it. A callback is required in that mode.
 
 ## Delete attachment
 

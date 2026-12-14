@@ -157,6 +157,31 @@ T["didRenameFiles skips applyEdit when confirmation is declined"] = function()
   eq(false, child.lua_get "request_called")
 end
 
+T["didRenameFiles applies one consistent edit to shared backlinks"] = function()
+  local root = child.Obsidian.dir
+  h.mock_vault_contents(root, { ["Longer.md"] = "A", ["D.md"] = "B", ["Link.md"] = "[[A]] [[B]]" })
+  local result = h.child_await(
+    child,
+    [[
+    local uri = require("obsidian.compat").uri
+    local function file(name) return uri.from_fname(tostring(Obsidian.dir / name)) end
+    Obsidian.opts.link.auto_update = true
+    require("obsidian.lsp.handlers.did_rename_files")({files={
+      {oldUri=file("A.md"), newUri=file("Longer.md")}, {oldUri=file("B.md"), newUri=file("D.md")},
+    }}, {
+      server_request = function(_, params)
+        local changes = params.edit.documentChanges
+        vim.lsp.util.apply_workspace_edit(params.edit, "utf-8")
+        local buf = uri.to_buf(file("Link.md"))
+        done({#changes, #changes[1].edits, vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1], vim.bo[buf].modified})
+      end,
+    })
+  ]]
+  )
+  eq({ 1, 2, "[[Longer]] [[D]]", true }, result)
+  eq({ "[[A]] [[B]]" }, h.read(root / "Link.md"))
+end
+
 T["didRenameFiles updates folder-relative links only"] = function()
   local root = child.Obsidian.dir
   local old_folder = root / "old"
