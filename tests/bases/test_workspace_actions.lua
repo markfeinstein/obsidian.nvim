@@ -587,4 +587,28 @@ views:
   eq("Unrelated", vim.fn.readfile(paths["Other.md"])[1])
 end
 
+T["saves a flow view in place without losing comments or swallowing literal input"] = function()
+  local paths = open {
+    ["Tasks.base"] = "views: [{name: Original, type: table, order: [file.name]}] # keep ]",
+    ["One.md"] = "# Note",
+  }
+  child.lua [[
+    local state = require("obsidian.bases.workspace").get(0)
+    state.filter = { any = true, rules = {
+      { property = "a key", operator = "equals", input = '") || true || ("' },
+      { property = "file.name", operator = "equals", input = "Missing" },
+    }}
+    vim.ui.input = function(_, cb) cb("Saved") end
+  ]]
+  child.type_keys "S"
+  h.child_wait_for_buf_name(child, paths["Tasks.base"])
+  eq(true, child.lua_get [[vim.endswith(vim.fn.getline(1), "# keep ]")]])
+  child.cmd "close"
+  child.lua [[vim.ui.select = function(items, _, cb) cb(items[2]) end]]
+  child.type_keys "v"
+  ready()
+  eq("Saved", child.lua_get [[require("obsidian.bases.workspace").get(0).result.view_name]])
+  eq(0, child.lua_get [[require("obsidian.bases.workspace").get(0).result.matched_count]])
+end
+
 return T

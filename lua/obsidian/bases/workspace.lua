@@ -1346,6 +1346,9 @@ end
 
 local function install_actions(state)
   controls.install(state, refresh)
+  vim.keymap.set("n", "S", function()
+    require("obsidian.bases.save_view").prompt(state, refresh)
+  end, { buffer = state.buf, silent = true, desc = "Bases: save as new view" })
   preview.install(state, cell_under_cursor)
   local opts = { buffer = state.buf, silent = true }
   for key, delta in pairs { ["+"] = 4, ["-"] = -4, ["="] = 0 } do
@@ -1441,7 +1444,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, v view, s sort, / search, f filter rules, c columns, +/-/= resize/reset, p note preview, P pending edits, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, S save as, s sort, / search, f filter rules, c columns, +/-/= resize/reset, p note preview, P pending edits, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))

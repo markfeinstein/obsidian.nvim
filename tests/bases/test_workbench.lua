@@ -157,4 +157,44 @@ T["previews unsaved notes in place and follows the selected row"] = function()
   eq("First note", vim.fn.readfile(paths["A.md"])[5])
 end
 
+T["saves a named copy with working filter, sort and columns without rewriting the source"] = function()
+  local paths = open()
+  local path = paths["Notes.base"]
+  local original = vim.fn.readfile(path)
+  choose("c", "Show state")
+  choose("s", "hours · DESC")
+  choose("f", "state", "contains", "CTIV")
+  choose("f", "formula.points", ">=", "10")
+  choose("/", "B.md")
+  local before = child.lua_get "ws.result.rows[1].cells"
+  choose("S", "Another view")
+  h.child_wait_for_buf_name(child, path)
+  eq(true, child.lua_get "vim.bo.modified")
+  eq(original, vim.fn.readfile(path))
+  eq(original, child.api.nvim_buf_get_lines(0, 0, #original, false))
+  child.cmd "write"
+  child.cmd "close"
+  choose("v", "Another view")
+  eq("Another view", child.lua_get "ws.result.view_name")
+  eq(before, child.lua_get "ws.result.rows[1].cells")
+  eq(1, child.lua_get "ws.result.matched_count")
+  eq("DESC", child.lua_get "ws.definition.view.sort[1].direction")
+  eq(true, child.lua_get "ws.filter == nil and ws.properties == nil and ws.sort == nil")
+end
+
+T["does not save over an existing name or a changed definition"] = function()
+  local paths = open()
+  local path = paths["Notes.base"]
+  local original = vim.fn.readfile(path)
+  choose("S", "Focus")
+  eq(2, child.lua_get "#ws.spec.load().views")
+  child.lua [[vim.ui.input = function(_, cb) later = cb end]]
+  child.type_keys "S"
+  table.insert(original, "# external edit")
+  vim.fn.writefile(original, path)
+  child.lua [[later("New name")]]
+  eq(2, child.lua_get "#ws.spec.load().views")
+  eq(original, vim.fn.readfile(path))
+end
+
 return T

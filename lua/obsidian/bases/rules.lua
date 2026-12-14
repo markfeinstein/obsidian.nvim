@@ -55,6 +55,79 @@ function M.apply(rows, filter, value_at, display)
   end, rows)
 end
 
+-- Generate Base expressions only for the explicit "save as" action. Never
+-- interpolate user text as an identifier, operator or unquoted value.
+local function reference(property)
+  local namespace, key = property:match "^(%w+)%.(.+)$"
+  if namespace ~= "formula" and namespace ~= "file" and namespace ~= "note" then
+    namespace, key = "note", property
+  end
+  if key:match "^[%a_$][%w_$]*$" then
+    return namespace .. "." .. key
+  end
+  if namespace ~= "formula" then
+    return namespace .. "[" .. vim.json.encode(key) .. "]"
+  end
+end
+
+local function expression(rule)
+  local ref = reference(rule.property)
+  if not ref then
+    return nil, "cannot safely reference " .. rule.property
+  end
+  local op = rule.operator
+  if op == "is empty" or op == "is filled" then
+    return (op == "is filled" and "!" or "") .. ref .. ".isEmpty()"
+  end
+  local number = tonumber(rule.input)
+  if number and (math.abs(number) == math.huge or number ~= number) then
+    return nil, "expected a finite number"
+  end
+  if numeric[op] then
+    return ('%s.isType("number") && %s %s %s'):format(ref, ref, op, vim.json.encode(number))
+  end
+  local text = ref .. ".toString().lower()"
+  local needle = vim.json.encode(vim.fn.tolower(rule.input))
+  if op == "contains" or op == "does not contain" then
+    return (op == "contains" and "" or "!") .. text .. ".contains(" .. needle .. ")"
+  end
+  local equal = text .. " == " .. needle
+  if number then
+    equal = ('if(%s.isType("number"), %s == %s, %s)'):format(ref, ref, vim.json.encode(number), equal)
+  end
+  return op == "equals" and equal or "!(" .. equal .. ")"
+end
+
+function M.saved_filters(view, filter, search, columns)
+  local all = { view.filters }
+  if filter then
+    local expressions = {}
+    for _, rule in ipairs(filter.rules) do
+      local source, err = expression(rule)
+      if not source then
+        return nil, err
+      end
+      expressions[#expressions + 1] = source
+    end
+    all[#all + 1] = { [filter.any and "or" or "and"] = expressions }
+  end
+  if search then
+    local terms = { expression { property = "file.path", operator = "contains", input = search } }
+    for _, column in ipairs(columns) do
+      local source, err = expression { property = column.property, operator = "contains", input = search }
+      if not source then
+        return nil, err
+      end
+      terms[#terms + 1] = source
+    end
+    all[#all + 1] = { ["or"] = terms }
+  end
+  if #all > 1 then
+    return { ["and"] = all }
+  end
+  return all[1]
+end
+
 function M.prompt(current, properties, submit)
   local filter = vim.deepcopy(current or { any = false, rules = {} })
   local choices = {}
