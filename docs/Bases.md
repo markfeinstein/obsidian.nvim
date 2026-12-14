@@ -35,7 +35,7 @@ Use command-line completion to find eligible files in the vault. Type `#` after 
 :Obsidian bases Projects.base#In\ progress
 ```
 
-With the cursor on `![[Projects.base]]`, `![[Projects.base#Active]]`, or inside a fenced `base` block, `:Obsidian bases` opens that definition. The workspace tracks the original fence as you insert or delete lines above it. Removing that fence clears its results, even if a different Base takes its place.
+With the cursor on `![[Projects.base]]`, `![[Projects.base#Active]]`, or inside a fenced `base` block, `:Obsidian bases` opens that definition. While the source buffer stays loaded, the workspace tracks the original fence as you insert or delete lines above it. Removing that fence clears its results, even if a different Base takes its place. If you unload the source, reopen the Base to pin it again.
 
 Automatic inline results and standalone `.base` rendering are opt-in:
 

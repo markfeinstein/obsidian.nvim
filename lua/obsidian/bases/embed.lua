@@ -81,6 +81,16 @@ local function fenced_region_spec(buf, region, source_path, previous)
       end
     end
   end
+  local unload
+  local function dispose()
+    if mark and vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_del_extmark(buf, fence_namespace, mark)
+      vim.api.nvim_del_autocmd(unload)
+    end
+    mark = nil
+  end
+  -- Extmarks can survive :bunload and attach to unrelated text on reload.
+  unload = vim.api.nvim_create_autocmd("BufUnload", { buffer = buf, callback = dispose })
   local identity = table.concat({ source_path, "inline-base", mark }, ":")
   local spec = {
     path = identity,
@@ -89,12 +99,7 @@ local function fenced_region_spec(buf, region, source_path, previous)
     scope = vault_scope.copy(scope),
     inline = true,
     opener_row = opener_row,
-    dispose = function()
-      if mark and vim.api.nvim_buf_is_loaded(buf) then
-        vim.api.nvim_buf_del_extmark(buf, fence_namespace, mark)
-      end
-      mark = nil
-    end,
+    dispose = dispose,
     load = function(selection)
       if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
         return nil, "invalid Base definition: embedding buffer is no longer available"

@@ -134,6 +134,21 @@ T["tracks the original fence through collisions, deletion and undo"] = function(
   eq({}, vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}))
 end
 
+T["does not revive an unloaded fence at a reused buffer position"] = function()
+  local buf = note_buffer("Unloaded.md", { "```base", "views:", "  - name: Original", "```" })
+  local path = vim.api.nvim_buf_get_name(buf)
+  local spec = assert(base_embed.at_cursor(buf))
+  vim.fn.writefile({ "```base", "views:", "  - name: Other", "```" }, path)
+  vim.api.nvim_buf_delete(buf, { unload = true, force = true })
+  vim.fn.bufload(buf)
+  vim.api.nvim_set_current_buf(buf)
+  local other = assert(base_embed.at_cursor(buf))
+  eq(nil, spec.load())
+  spec.dispose()
+  eq("Other", other.load().view_name)
+  other.dispose()
+end
+
 T["does not render linked-Base action hints or change Markdown"] = function()
   local source = { "![[Projects.base#Active]]", "", "```markdown", "![[Projects.base]]", "```" }
   local buf = note_buffer("Preview.md", source)
