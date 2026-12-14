@@ -115,6 +115,7 @@ end
 ---@param scope obsidian.bases.VaultScope|nil
 ---@return obsidian.bases.Definition|nil
 ---@return string|nil
+---@return "parse"?
 function M.load(path, view, scope)
   path = vim.fs.normalize(path)
   if scope and not vault_scope.contains(scope, path) then

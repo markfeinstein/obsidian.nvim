@@ -18,14 +18,16 @@ local M = {}
 ---@param message string
 ---@return nil
 ---@return string
+---@return "parse"
 local function invalid(message)
-  return nil, "invalid Base definition: " .. message
+  return nil, "invalid Base definition: " .. message, "parse"
 end
 
 ---@param lines string[]
 ---@param opts { path: string?, identity: string?, revision: string|integer?, view: string? }|?
 ---@return obsidian.bases.Definition|nil
 ---@return string|nil
+---@return "parse"?
 function M.parse(lines, opts)
   opts = opts or {}
   local ok, value = pcall(yaml.loads, lines)
@@ -86,16 +88,17 @@ end
 ---@param opts { view: string? }|?
 ---@return obsidian.bases.Definition|nil
 ---@return string|nil
+---@return "parse"?
 function M.from_file(path, opts)
   opts = opts or {}
   path = vim.fs.normalize(path)
   local stat = vim.uv.fs_stat(path)
   if not stat or stat.type ~= "file" then
-    return invalid("file not found: " .. path)
+    return nil, "invalid Base definition: file not found: " .. path
   end
   local ok, lines = pcall(vim.fn.readfile, path)
   if not ok then
-    return invalid("could not read file: " .. path)
+    return nil, "invalid Base definition: could not read file: " .. path
   end
   return M.parse(lines, {
     path = path,

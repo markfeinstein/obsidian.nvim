@@ -48,4 +48,69 @@ views:
   end
 end
 
+local tasks = {
+  ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: table
+    name: Tasks
+    order: [status, file.name]
+  - type: list
+    name: Dashboard
+    order: [file.name]
+]],
+  ["One.md"] = "---\nstatus: open\n---",
+}
+
+T["pauses hidden workspaces and applies the latest overlay on return"] = function()
+  local paths = open(tasks)
+  local workspace = child.api.nvim_get_current_buf()
+  child.cmd("edit " .. vim.fn.fnameescape(paths["One.md"]))
+  child.lua [[
+    local worker = require("obsidian.bases.worker")
+    local original = worker.evaluate
+    queries = 0
+    worker.evaluate = function(...)
+      queries = queries + 1
+      return original(...)
+    end
+    for i = 1, 2 do
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, { "status: changed" .. i })
+      vim.api.nvim_exec_autocmds("TextChangedI", { buffer = 0 })
+    end
+    vim.wait(220)
+  ]]
+  eq(0, child.lua_get "queries")
+  child.cmd("buffer " .. workspace)
+  h.child_wait(
+    child,
+    [[
+    local result = require("obsidian.bases.workspace").get(0).result
+    return result.status == "ready" and result.rows[1].cells[1] == "changed2"
+  ]]
+  )
+  eq(1, child.lua_get "queries")
+end
+
+T["keeps the verified frame stale while the definition cannot be parsed"] = function()
+  local paths = open(tasks)
+  child.lua(
+    [[
+    local buf = vim.fn.bufadd(...)
+    vim.fn.bufload(buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "views: []" })
+    require("obsidian.bases.workspace").refresh(0)
+    vim.ui.input = function() error("must not prompt on a stale row") end
+  ]],
+    { paths["Tasks.base"] }
+  )
+  child.type_keys "e"
+  eq(
+    { "invalid", "stale", "open" },
+    child.lua [[
+    local result = require("obsidian.bases.workspace").get(0).result
+    return { result.status, result.freshness, result.rows[1] and result.rows[1].cells[1] }
+  ]]
+  )
+end
+
 return T

@@ -1563,6 +1563,8 @@ end
 return false
 ]=]):format(files["One.md"]))
   )
+  -- Hidden workspaces defer evaluation until they become visible again.
+  child.lua [[vim.api.nvim_set_current_buf(_G.bases_workspace_buf)]]
   h.child_wait(
     child,
     [[

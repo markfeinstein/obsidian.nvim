@@ -5,6 +5,7 @@ local compare = require "obsidian.bases.compare"
 local edit = require "obsidian.bases.edit"
 local images = require "obsidian.bases.images"
 local layout = require "obsidian.bases.layout"
+local model = require "obsidian.bases.model"
 local property_types = require "obsidian.properties.types"
 local property_types_edit = require "obsidian.properties.types_edit"
 local query = require "obsidian.bases.query"
@@ -20,6 +21,8 @@ local M = {}
 ---@field group integer
 ---@field query obsidian.bases.Query|nil
 ---@field query_key string|nil
+---@field dirty boolean?
+---@field verified obsidian.bases.Result?
 ---@field result obsidian.bases.Result|nil
 ---@field line_paths table<integer, string>
 ---@field line_rows table<integer, table>
@@ -235,6 +238,9 @@ local function render(state, result)
   if result.status == "refreshing" and state.result and not state.board_mode and not state.cards_mode then
     state.result = result
     return
+  end
+  if result.status == "ready" and result.freshness == "current" then
+    state.verified = result
   end
   local previous_paths = state.line_paths
   clear_image(state)
@@ -480,7 +486,14 @@ local function schedule_card_reflow(state)
 end
 
 ---@param state obsidian.bases.WorkspaceState
-local function render_invalid(state, message)
+local function render_invalid(state, message, failure)
+  -- Only retain the same pinned definition through temporary parse errors.
+  -- Disappearance, scope failures and removed fences invalidate its rows.
+  if state.verified and failure == "parse" then
+    render(state, model.stale(state.verified, "invalid", message))
+    return
+  end
+  state.verified = nil
   local backend = require("obsidian.bases.worker").status()
   render(state, {
     identity = "invalid",
@@ -502,6 +515,7 @@ local function refresh(state, rescan)
   if not vim.api.nvim_buf_is_valid(state.buf) then
     return
   end
+  state.dirty = false
   if rescan then
     -- Manual refresh is also the recovery path for missing watch events. Keep
     -- automatic refreshes incremental, and invalidate only this pinned scope.
@@ -511,7 +525,7 @@ local function refresh(state, rescan)
     all_files.invalidate(vault_scope.index_opts(state.scope))
   end
   cancel_comparison(state, true)
-  local definition, err = state.spec.load()
+  local definition, err, failure = state.spec.load()
   if not definition then
     if state.query then
       state.query:dispose()
@@ -519,7 +533,7 @@ local function refresh(state, rescan)
       state.query_key = nil
     end
     state.definition = nil
-    render_invalid(state, assert(err, "Base definition failed without an error message"))
+    render_invalid(state, assert(err, "Base definition failed without an error message"), failure)
     return
   end
 
@@ -544,10 +558,29 @@ local function refresh(state, rescan)
   state.query = query.new(definition, context, function(result)
     render(state, result)
   end)
+  if state.verified and state.verified.view_name == definition.view_name then
+    state.query.current = state.verified
+  else
+    state.verified = nil
+  end
   state.query:refresh()
 end
 
+local function visible(state)
+  local tab = vim.api.nvim_get_current_tabpage()
+  for _, win in ipairs(vim.fn.win_findbuf(state.buf)) do
+    if vim.api.nvim_win_get_tabpage(win) == tab then
+      return true
+    end
+  end
+  return false
+end
+
 local function schedule_refresh(state)
+  if not visible(state) then
+    state.dirty = true
+    return
+  end
   if state.refresh_timer then
     state.refresh_timer:stop()
     state.refresh_timer:close()
@@ -559,7 +592,11 @@ local function schedule_refresh(state)
     end
     state.refresh_timer = nil
     if states[state.buf] == state then
-      refresh(state)
+      if visible(state) then
+        refresh(state)
+      else
+        state.dirty = true
+      end
     end
   end, 80)
   state.refresh_timer = timer
@@ -1299,6 +1336,14 @@ function M.open(spec, open_opts)
       local types = property_types.get { vault = state.scope.vault, config_dir = state.scope.config_dir }
       if path ~= "" and vim.fs.normalize(path) == types.path then
         schedule_refresh(state)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "TabEnter", "BufWinEnter" }, {
+    group = state.group,
+    callback = function()
+      if state.dirty and visible(state) then
+        refresh(state)
       end
     end,
   })
