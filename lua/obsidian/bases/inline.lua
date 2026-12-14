@@ -135,14 +135,16 @@ local function append_rows(lines, result, max_rows)
 
   -- Measure only the displayed rows, but use one set of columns across groups.
   local batches, visible = {}, {}
+  local eligible = 0
   for _, group in ipairs(result.groups or { { rows = result.rows } }) do
-    if remaining <= 0 then
-      break
+    -- groupOrder can exclude rows that expansion will never show.
+    eligible = eligible + #group.rows
+    if remaining > 0 then
+      local batch = vim.list_slice(group.rows, 1, math.min(#group.rows, remaining))
+      batches[#batches + 1] = { group = group, rows = batch }
+      vim.list_extend(visible, batch)
+      remaining = remaining - #batch
     end
-    local batch = vim.list_slice(group.rows, 1, math.min(#group.rows, remaining))
-    batches[#batches + 1] = { group = group, rows = batch }
-    vim.list_extend(visible, batch)
-    remaining = remaining - #batch
   end
   if summary then
     visible[#visible + 1] = summary
@@ -161,8 +163,8 @@ local function append_rows(lines, result, max_rows)
     end
   end
 
-  if remaining == 0 and #result.rows > max_rows then
-    append_line(lines, ("… %d more rows"):format(#result.rows - max_rows), "Comment")
+  if eligible > max_rows then
+    append_line(lines, ("… %d more rows"):format(eligible - max_rows), "Comment")
   end
   if summary then
     local footer = layout.table_lines({ summary }, result.columns, widths)

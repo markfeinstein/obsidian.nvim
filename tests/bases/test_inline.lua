@@ -305,6 +305,16 @@ inline.refresh(0)
   )
 end
 
+T["does not count rows hidden by groupOrder as expandable"] = function()
+  child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
+  open_queue("![[Queue.base]]", "    groupOrder: [new]")
+  eq(2, child.lua_get "#inline.at_cursor().result.rows")
+  eq(1, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(false, rendered_text(child.api.nvim_get_current_buf()):find("more rows", 1, true) ~= nil)
+  child.cmd "Obsidian bases-inline expand"
+  eq(1, child.lua_get "vim.tbl_count(panel.line_rows)")
+end
+
 T["renders one aligned non-navigable table summary below bounded grouped results"] = function()
   child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
   open_queue("![[Queue.base]]", "    summaries: {file.name: Unique, status: Filled}")
