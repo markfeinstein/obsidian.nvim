@@ -661,6 +661,7 @@ T["preserves false formula values for display and grouping"] = function()
   query
     .new(
       parsed {
+        "formulas: {done: 'false'}",
         "views:",
         "  - name: Formulas",
         "    order: [formula.done]",
@@ -740,6 +741,7 @@ T["passes active properties including invisible formula dependencies to the work
   query
     .new(
       parsed {
+        "formulas: {cover: '1', group: '2', name: '3', rank: '4', total: '5'}",
         "views:",
         "  - type: cards",
         "    image: formula.cover",
@@ -792,6 +794,49 @@ T["aggregates numeric values, false, zero, and empties without coercing strings"
   end
   eq("Stddev: " .. math.sqrt(2), run "Stddev")
   eq('unsupported summary "Custom" for x', run "Custom")
+end
+
+T["invalid selected views never query the vault or claim complete results"] = function()
+  source.collect = function()
+    error "invalid definition reached evaluator"
+  end
+  local result
+  local def = parsed {
+    "views:",
+    "  - limit: -1",
+    "    sort: [{property: status, direction: DSCE}]",
+    "    order: [formula.missing]",
+    "  - type: table",
+  }
+  query
+    .new(def, nil, function(value)
+      result = value
+    end)
+    :refresh()
+  eq("invalid", result.status)
+  eq("unsupported", result.completeness)
+  eq(3, #result.diagnostics)
+  eq(true, result.diagnostics[1]:find("views[1].limit", 1, true) ~= nil)
+end
+
+T["a malformed group override cannot duplicate rows in totals"] = function()
+  source.collect = function(cb)
+    cb(rows, {})
+  end
+  worker.evaluate = function(_, cb)
+    cb { state = "current", matches = { { index = 0 }, { index = 1 } } }
+  end
+  local def =
+    parsed { "views:", "  - order: [priority]", "    groupBy: {property: priority}", "    summaries: {priority: Sum}" }
+  def.view.groupOrder = { 2, 2, 1 }
+  local result
+  query
+    .new(def, nil, function(value)
+      result = value
+    end)
+    :refresh()
+  eq("partial", result.completeness)
+  eq("Sum: 3", result.summary_cells[1])
 end
 
 return T

@@ -50,4 +50,19 @@ T["oversized expression batches warn without starting a process"] = function()
   eq(true, diagnostics[1].message:find("128 KiB", 1, true) ~= nil)
 end
 
+T["checks typed manual groups and formula references only in the selected view"] = function()
+  local parse = require("obsidian.bases.definition").parse
+  for _, pair in ipairs { "open, open", "false, false", "null, null", "1, 1" } do
+    local lines = { "views:", "  - groupOrder: [" .. pair .. "]", "  - groupOrder: [1, '1', false, null]" }
+    local errors = validation.inspect(lines)
+    eq(1, #errors)
+    eq("views[1].groupOrder[2]: duplicate group value", errors[1].message)
+    eq(errors, parse(lines).diagnostics)
+    eq({}, parse(lines, { view = 2 }).diagnostics)
+  end
+  local lines = { "views:", "  - order: [formula.no_such_formula]", "  - name: Good" }
+  eq("views[1].order[1]: unknown formula: formula.no_such_formula", validation.inspect(lines)[1].message)
+  eq({}, parse(lines, { view = "Good" }).diagnostics)
+end
+
 return T

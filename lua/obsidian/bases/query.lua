@@ -269,12 +269,18 @@ local function group_rows(rows, definition, diagnostics, date_format)
       diagnostics[#diagnostics + 1] = "groupOrder must be a list"
       return nil, nil
     end
+    local emitted = {}
     for _, value in ipairs(manual) do
       if type(value) == "table" then
         diagnostics[#diagnostics + 1] = "groupOrder supports scalar values only"
         return nil, nil
       end
       local key = group_key(value)
+      if emitted[key] then
+        diagnostics[#diagnostics + 1] = "groupOrder contains a duplicate group value"
+        return nil, nil
+      end
+      emitted[key] = true
       groups[#groups + 1] = buckets[key]
         or {
           key = key,
@@ -425,21 +431,30 @@ function Query:refresh()
     }
   end
 
-  if not backend_status.available then
-    local message = assert(backend_status.error).message
+  local errors = self.definition.diagnostics or {}
+  if #errors > 0 or not backend_status.available then
+    local status = #errors > 0 and "invalid" or "backend_unavailable"
+    local messages = vim.tbl_map(function(item)
+      return item.message
+    end, errors)
+    if #messages == 0 then
+      messages[1] = assert(backend_status.error).message
+    end
     if self.current then
-      self.callback(model.stale(self.current, "backend_unavailable", message))
+      local stale = model.stale(self.current, status)
+      vim.list_extend(stale.diagnostics, messages)
+      self.callback(stale)
     else
       self.callback {
         identity = model.identity(self.definition, self.context, backend),
-        status = "backend_unavailable",
+        status = status,
         freshness = "current",
         completeness = "unsupported",
         backend = backend,
         view_name = self.definition.view_name,
         columns = result_columns,
         rows = {},
-        diagnostics = { message },
+        diagnostics = messages,
         source_count = 0,
         matched_count = 0,
       }

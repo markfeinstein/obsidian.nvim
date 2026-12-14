@@ -7,6 +7,7 @@ local M = {}
 ---@field revision string|integer
 ---@field path string|nil
 ---@field raw table
+---@field diagnostics table[]
 ---@field properties table
 ---@field formulas table
 ---@field filters any
@@ -30,7 +31,7 @@ end
 ---@return "parse"?
 function M.parse(lines, opts)
   opts = opts or {}
-  local ok, value = pcall(yaml.loads, lines)
+  local ok, value, _, elements = pcall(yaml.loads, lines)
   if not ok then
     return invalid(tostring(value))
   end
@@ -75,6 +76,7 @@ function M.parse(lines, opts)
     revision = opts.revision or 0,
     path = opts.path,
     raw = value,
+    diagnostics = require("obsidian.bases.validation").structure(lines, value, elements, selected_index),
     properties = type(value.properties) == "table" and value.properties or {},
     formulas = type(value.formulas) == "table" and value.formulas or {},
     filters = value.filters,

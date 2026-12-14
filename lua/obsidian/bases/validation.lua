@@ -60,6 +60,16 @@ function M.inspect(lines)
     item.lnum = math.max(0, math.min(#lines, line) - 1)
     return { item }, {}
   end
+  return M.structure(lines, base, elements)
+end
+
+---Raw buffers inspect every view; queries inspect only their active view.
+---Keep the parsed definition available so the view picker can recover.
+---@param lines string[]
+---@param base table
+---@param elements obsidian.yaml.Element[]
+---@param selected? integer
+function M.structure(lines, base, elements, selected)
   if not mapping(base) then
     return { diagnostic "Expected a Base mapping with a non-empty views list" }, {}
   end
@@ -73,7 +83,8 @@ function M.inspect(lines)
       ranges[path] = ranges[path] or element.range
     end
     local range = element.range
-    if type(element.value) == "string" and range.start_row == range.end_row then
+    local active = not selected or element.path[1] ~= "views" or element.path[2] == selected
+    if active and type(element.value) == "string" and range.start_row == range.end_row then
       -- The frontmatter decoder also accepts unterminated YAML as plain text.
       local raw = lines[range.start_row + 1]:sub(range.start_col + 1, range.end_col)
       local first = raw:sub(1, 1)
@@ -158,13 +169,22 @@ function M.inspect(lines)
     filter("filters", base.filters)
   end
 
+  local function property(path, name)
+    if not text(name) then
+      report(path, "expected a property name")
+    elseif vim.startswith(name, "formula.") and not (mapping(base.formulas) and base.formulas[name:sub(9)] ~= nil) then
+      report(path, "unknown formula: " .. name)
+    end
+  end
+
   local function sort_spec(path, value)
     if not mapping(value) or value.property == nil then
       report(path, "expected a mapping with a property name")
-    elseif not text(value.property) then
-      report(path .. ".property", "expected a property name")
-    elseif value.direction ~= nil and not vim.list_contains({ "ASC", "DESC" }, tostring(value.direction):upper()) then
-      report(path .. ".direction", "expected ASC or DESC")
+    else
+      property(path .. ".property", value.property)
+      if value.direction ~= nil and not vim.list_contains({ "ASC", "DESC" }, tostring(value.direction):upper()) then
+        report(path .. ".direction", "expected ASC or DESC")
+      end
     end
   end
 
@@ -172,7 +192,8 @@ function M.inspect(lines)
     report("views", "expected a non-empty list, e.g. [{type: table}]")
     return diagnostics, expressions
   end
-  for i, view in ipairs(base.views) do
+  for i = selected or 1, selected or #base.views do
+    local view = base.views[i]
     local path = child("views", i)
     if not mapping(view) then
       report(path, "expected a view mapping, e.g. type: table")
@@ -192,8 +213,17 @@ function M.inspect(lines)
       if view.groupBy ~= nil then
         sort_spec(path .. ".groupBy", view.groupBy)
       end
-      if view.summaries ~= nil and not mapping(view.summaries) then
-        report(path .. ".summaries", "expected a mapping of properties to summary names")
+      if view.type == "cards" and view.image ~= nil then
+        property(path .. ".image", view.image)
+      end
+      if view.summaries ~= nil then
+        if not mapping(view.summaries) then
+          report(path .. ".summaries", "expected a mapping of properties to summary names")
+        else
+          for name in pairs(view.summaries) do
+            property(child(path .. ".summaries", name), name)
+          end
+        end
       end
       for _, key in ipairs { "order", "sort", "groupOrder" } do
         local entries = view[key]
@@ -202,13 +232,18 @@ function M.inspect(lines)
           if not list(entries) then
             report(field, "expected a list")
           else
+            local seen = {}
             for j, entry in ipairs(entries) do
               if key == "sort" then
                 sort_spec(child(field, j), entry)
-              elseif key == "order" and not text(entry) then
-                report(child(field, j), "expected a property name")
-              elseif key == "groupOrder" and type(entry) == "table" then
+              elseif key == "order" then
+                property(child(field, j), entry)
+              elseif type(entry) == "table" then
                 report(child(field, j), "expected a scalar group value")
+              elseif seen[entry] then
+                report(child(field, j), "duplicate group value")
+              else
+                seen[entry] = true
               end
             end
           end
