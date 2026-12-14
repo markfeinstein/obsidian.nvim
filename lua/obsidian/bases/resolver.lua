@@ -111,7 +111,7 @@ local function resolve_path(target, source_path, scope)
 end
 
 ---@param path string
----@param view string|nil
+---@param view string|integer|nil
 ---@param scope obsidian.bases.VaultScope|nil
 ---@return obsidian.bases.Definition|nil
 ---@return string|nil
@@ -135,7 +135,7 @@ end
 
 ---@param target string|nil
 ---@param opts { source_path: string? }|?
----@return { path: string, view: string|nil, context_path: string, scope: obsidian.bases.VaultScope, load: fun(): obsidian.bases.Definition?, string? }|nil
+---@return { path: string, view: string|nil, context_path: string, scope: obsidian.bases.VaultScope, load: fun(selection: string|integer?): obsidian.bases.Definition?, string?, "parse"? }|nil
 ---@return string|nil
 function M.resolve(target, opts)
   opts = opts or {}
@@ -176,8 +176,8 @@ function M.resolve(target, opts)
     view = view,
     context_path = context_path,
     scope = vault_scope.copy(scope),
-    load = function()
-      return M.load(path, view, scope)
+    load = function(selection)
+      return M.load(path, selection or view, scope)
     end,
   }
   return spec, nil

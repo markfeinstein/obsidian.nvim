@@ -97,9 +97,8 @@ local function compare_values(left, right)
   end
 end
 
-local function sort_properties(definition)
+local function sort_properties(definition, sort)
   local properties = {}
-  local sort = definition.view.sort
   if type(sort) == "table" and vim.islist(sort) then
     for _, spec in ipairs(sort) do
       if type(spec) == "table" and type(spec.property) == "string" then
@@ -154,8 +153,7 @@ local function sort_value(row, property)
   return value_at(row, property)
 end
 
-local function sort_rows(rows, definition, diagnostics)
-  local sort = definition.view.sort
+local function sort_rows(rows, sort, diagnostics)
   if sort == nil then
     return
   end
@@ -186,6 +184,25 @@ local function sort_rows(rows, definition, diagnostics)
     end
     return left.path < right.path
   end)
+end
+
+local function cells(row, columns)
+  local values = {}
+  for _, column in ipairs(columns) do
+    local value = value_at(row, column.property)
+    values[#values + 1] = summary.is_timestamp(column.property) and type(value) == "number" and summary.datetime(value)
+      or display_value(value)
+  end
+  return values
+end
+
+local function search_rows(rows, columns, search)
+  local needle = vim.fn.tolower(search)
+  return vim.tbl_filter(function(row)
+    row.cells = cells(row, columns)
+    local text = row.file.path .. "\n" .. table.concat(row.cells, "\n")
+    return vim.fn.tolower(text):find(needle, 1, true) ~= nil
+  end, rows)
 end
 
 local function group_key(value)
@@ -437,7 +454,8 @@ function Query:refresh()
     end
     local request = {}
     self.request = request
-    local sort = sort_properties(self.definition)
+    local order = self.context.sort or self.definition.view.sort
+    local sort = sort_properties(self.definition, order)
     request.cancel = evaluation.evaluate(rows, model.identity(self.definition, self.context, backend), {
       global_filter = self.definition.filters,
       view_filter = self.definition.view.filters,
@@ -510,7 +528,11 @@ function Query:refresh()
         end
       end
       local diagnostics = presentation_diagnostics(self.definition, types_snapshot)
-      sort_rows(matched, self.definition, diagnostics)
+      if self.context.search then
+        matched = search_rows(matched, result_columns, self.context.search)
+      end
+      local matched_count = #matched
+      sort_rows(matched, order, diagnostics)
       local limit = tonumber(self.definition.view.limit)
       if limit then
         limit = math.floor(limit)
@@ -524,14 +546,7 @@ function Query:refresh()
       end
       vim.list_extend(diagnostics, limitations)
       for _, row in ipairs(matched) do
-        row.cells = {}
-        for _, column in ipairs(result_columns) do
-          local value = value_at(row, column.property)
-          row.cells[#row.cells + 1] = summary.is_timestamp(column.property)
-              and type(value) == "number"
-              and summary.datetime(value)
-            or display_value(value)
-        end
+        row.cells = row.cells or cells(row, result_columns)
       end
       local summary_cells = summary.cells(self.definition.view, result_columns, matched, groups, diagnostics, value_at)
       local result = {
@@ -550,7 +565,7 @@ function Query:refresh()
         grouping = grouping,
         diagnostics = diagnostics,
         source_count = #rows,
-        matched_count = #(evaluated.matches or {}),
+        matched_count = matched_count,
         comparison_snapshot = comparison_snapshot(self.definition, self.context, types_snapshot, rows),
       }
       self.current = result

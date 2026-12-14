@@ -2,6 +2,7 @@ local all_files = require "obsidian.index.files"
 local buffer = require "obsidian.bases.buffer"
 local compat = require "obsidian.bases.compat"
 local compare = require "obsidian.bases.compare"
+local controls = require "obsidian.bases.controls"
 local edit = require "obsidian.bases.edit"
 local images = require "obsidian.bases.images"
 local layout = require "obsidian.bases.layout"
@@ -23,6 +24,9 @@ local M = {}
 ---@field query_key string|nil
 ---@field dirty boolean?
 ---@field verified obsidian.bases.Result?
+---@field selection string|integer|nil
+---@field search string?
+---@field sort table[]?
 ---@field result obsidian.bases.Result|nil
 ---@field line_paths table<integer, string>
 ---@field line_rows table<integer, table>
@@ -274,6 +278,10 @@ local function render(state, result)
       or "Obsidian CLI comparison: not run · C compare explicitly",
     "<CR> open/toggle · ? help · r refresh · q close",
   }
+  local controls_label = controls.description(state)
+  if controls_label then
+    lines[#lines + 1] = controls_label
+  end
   if state.comparison and state.comparison.diagnostics then
     local local_only = state.comparison.diagnostics.only_local or {}
     local cli_only = state.comparison.diagnostics.only_cli or {}
@@ -531,7 +539,7 @@ local function refresh(state, rescan)
     all_files.invalidate(vault_scope.index_opts(state.scope))
   end
   cancel_comparison(state, true)
-  local definition, err, failure = state.spec.load()
+  local definition, err, failure = state.spec.load(state.selection)
   if not definition then
     if state.query then
       state.query:dispose()
@@ -544,8 +552,11 @@ local function refresh(state, rescan)
   end
 
   state.definition = definition
-  local key = table.concat({ definition.identity, definition.revision, definition.view_name }, "\0")
+  local key =
+    table.concat({ definition.identity, definition.revision, definition.view_name, definition.view_index }, "\0")
   local context = {
+    search = state.search,
+    sort = state.sort,
     path = state.spec.context_path,
     revision = state.spec.context_path and context_revision(state.spec.context_path) or 0,
     vault = state.scope.vault,
@@ -1123,6 +1134,10 @@ local function preview_image(state)
 end
 
 local function compare_with_cli(state)
+  if state.search or state.sort then
+    vim.notify("Clear the temporary filter and sort before comparing the saved view", vim.log.levels.WARN)
+    return
+  end
   if
     not state.definition
     or not state.result
@@ -1149,10 +1164,11 @@ local function compare_with_cli(state)
     vim.notify("Bases CLI comparison " .. state.comparison.summary, vim.log.levels.WARN)
     return
   end
+  local confirmed = state.result
   vim.ui.select({ "Run comparison", "Cancel" }, {
     prompt = "Obsidian CLI may start the desktop app. Compare this view?",
   }, function(choice)
-    if choice ~= "Run comparison" or states[state.buf] ~= state then
+    if choice ~= "Run comparison" or states[state.buf] ~= state or state.result ~= confirmed then
       return
     end
     cancel_comparison(state, false)
@@ -1184,6 +1200,7 @@ local function compare_with_cli(state)
 end
 
 local function install_actions(state)
+  controls.install(state, refresh)
   local opts = { buffer = state.buf, silent = true }
   local function board_motion(horizontal, vertical, fallback)
     return function()
@@ -1238,7 +1255,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, s sort, / filter, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))

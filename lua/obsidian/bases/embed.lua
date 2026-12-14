@@ -34,8 +34,8 @@ local function linked_spec(target, source_path)
     view = view,
     context_path = source_path,
     scope = vault_scope.copy(scope),
-    load = function()
-      return resolver.load(path, view, scope)
+    load = function(selection)
+      return resolver.load(path, selection or view, scope)
     end,
   }
   return spec, nil
@@ -66,7 +66,7 @@ local function fenced_region_spec(buf, region, source_path)
     context_path = source_path,
     scope = vault_scope.copy(scope),
     inline = true,
-    load = function()
+    load = function(selection)
       if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
         return nil, "invalid Base definition: embedding buffer is no longer available"
       end
@@ -90,6 +90,7 @@ local function fenced_region_spec(buf, region, source_path)
       return Definition.parse(lines, {
         identity = identity,
         revision = vim.api.nvim_buf_get_changedtick(buf),
+        view = selection,
       })
     end,
   }

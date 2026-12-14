@@ -136,4 +136,82 @@ views:
   )
 end
 
+T["temporarily sorts and filters before the saved limit, and resets on view switch"] = function()
+  local paths = open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: table
+    name: Tasks
+    order: [file.name, status]
+    limit: 1
+  - type: list
+    name: All
+    order: [file.name]
+]],
+    ["A.md"] = "---\nstatus: open\n---",
+    ["B.md"] = "---\nstatus: waiting\n---",
+  }
+  local before = vim.fn.readfile(paths["Tasks.base"])
+  child.lua [[
+    vim.ui.select = function(items, opts, cb)
+      if opts.prompt:find("Sort") then
+        cb(items[3], 3)
+      else
+        cb(items[2], 2)
+      end
+    end
+    vim.ui.input = function(_, cb) cb("OpEN") end
+  ]]
+  local function name()
+    return child.lua_get [[require("obsidian.bases.workspace").get(0).result.rows[1].file.name]]
+  end
+  eq("A", name())
+  child.type_keys "s"
+  ready()
+  eq("B", name())
+  child.type_keys "/"
+  ready()
+  eq("A", name())
+  child.type_keys "r"
+  ready()
+  eq("A", name())
+  child.type_keys "v"
+  ready()
+  eq(
+    { "All", 2, "A" },
+    child.lua [[
+    local result = require("obsidian.bases.workspace").get(0).result
+    return { result.view_name, #result.rows, result.rows[1].file.name }
+  ]]
+  )
+  eq(before, vim.fn.readfile(paths["Tasks.base"]))
+end
+
+T["switching an embedded view keeps the embedding note pinned"] = function()
+  local paths = h.child_mock_vault_contents(child, {
+    ["Tasks.base"] = [[filters: 'file.path == this.file.path'
+views:
+  - type: table
+    name: First
+  - type: list
+    name: Next
+]],
+    ["Here.md"] = "![[Tasks.base#First]]",
+  })
+  child.lua [[vim.cmd.runtime "plugin/obsidian.lua"]]
+  child.cmd("edit " .. vim.fn.fnameescape(paths["Here.md"]))
+  child.cmd "Obsidian bases"
+  ready()
+  child.lua [[vim.ui.select = function(items, _, cb) cb(items[2], 2) end]]
+  child.type_keys "v"
+  ready()
+  eq(
+    { "Next", "Here.md" },
+    child.lua [[
+    local result = require("obsidian.bases.workspace").get(0).result
+    return { result.view_name, result.rows[1].file.path }
+  ]]
+  )
+end
+
 return T

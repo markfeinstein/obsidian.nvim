@@ -24,7 +24,7 @@ local function invalid(message)
 end
 
 ---@param lines string[]
----@param opts { path: string?, identity: string?, revision: string|integer?, view: string? }|?
+---@param opts { path: string?, identity: string?, revision: string|integer?, view: string|integer? }|?
 ---@return obsidian.bases.Definition|nil
 ---@return string|nil
 ---@return "parse"?
@@ -44,7 +44,9 @@ function M.parse(lines, opts)
   end
 
   local selected, selected_index
-  if opts.view and opts.view ~= "" then
+  if type(opts.view) == "number" then
+    selected, selected_index = views[opts.view], opts.view
+  elseif opts.view and opts.view ~= "" then
     for index, view in ipairs(views) do
       if type(view) == "table" and view.name == opts.view then
         selected, selected_index = view, index
@@ -85,7 +87,7 @@ function M.parse(lines, opts)
 end
 
 ---@param path string
----@param opts { view: string? }|?
+---@param opts { view: string|integer? }|?
 ---@return obsidian.bases.Definition|nil
 ---@return string|nil
 ---@return "parse"?
