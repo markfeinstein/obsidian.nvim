@@ -277,6 +277,9 @@ local index = volatile.vault_index {
     end
   end,
   update = function(value, events, context)
+    -- Ready indexes are updated in place. Consumers caching a derived snapshot
+    -- need to distinguish two revisions of the same rows table.
+    value.generation = (value.generation or 0) + 1
     for _, event in ipairs(events) do
       for _, path in ipairs(event_paths(event)) do
         if affects_directory(path, value.rows, context) then
@@ -349,12 +352,12 @@ function M.path_filter(opts)
   end
 end
 
----@param callback fun(rows: table<string, table>?, err: any?)
+---@param callback fun(rows: table<string, table>?, err: any?, generation: integer)
 ---@param opts { vault: string?, config_dir: string?, ignore_filters: string[]? }|nil
 function M.get(callback, opts)
   local context = current_context(opts)
   index:get(context.key, context, function(value, err)
-    callback(value and value.rows or nil, err)
+    callback(value and value.rows or nil, err, value and value.generation or 0)
   end)
 end
 

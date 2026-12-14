@@ -182,4 +182,70 @@ T["keeps creation times across metadata changes for notes attachments and contex
   end
 end
 
+T["shares only equivalent in-flight snapshots, with independent subscribers"] = function()
+  write("A.md", { "---", "rank: 1", "---" })
+  local def = assert(definition.parse { "views:", "  - type: table", "    order: [rank]" })
+  local evaluate = worker.evaluate
+  local requests, results = {}, {}
+  local function start(name, context)
+    local q = query.new(def, { vault = root, path = context }, function(r)
+      results[name] = r.status
+    end)
+    q:refresh()
+    return q
+  end
+  worker.evaluate = function(params, cb)
+    local request = { params = params, callback = cb, cancelled = false }
+    requests[#requests + 1] = request
+    return function()
+      request.cancelled = true
+    end
+  end
+  local ok, err = pcall(function()
+    local first = start "first"
+    local second = start "second"
+    h.wait(function()
+      return #requests > 0
+    end)
+    eq(1, #requests)
+    eq(nil, requests[1].params.rows[1].cache)
+    eq(nil, requests[1].params.rows[1].revision)
+    eq(nil, requests[1].params.rows[1].path)
+    eq(1, requests[1].params.rows[1].note.rank)
+    local pinned = start("pinned", root .. "/A.md")
+    eq(2, #requests)
+    first:dispose()
+    eq(false, requests[1].cancelled)
+    requests[1].callback { state = "current", matches = { { index = 0 } } }
+    eq("refreshing", results.first)
+    eq("ready", results.second)
+    eq("note", second.current.rows[1].cache.kind)
+    pinned:dispose()
+    eq(true, requests[2].cancelled)
+    second:dispose()
+  end)
+  worker.evaluate = evaluate
+  assert(ok, err)
+end
+
+T["does not reuse a prepared snapshot after a watched change or a buffer edit"] = function()
+  write("Step.md", { "---", "rank: 1", "---" })
+  local path = root .. "/Step.md"
+  local function rank()
+    return evaluate({ "views:", "  - type: table" }).rows[1].note.rank
+  end
+  eq(1, rank())
+  write("Step.md", { "---", "rank: 2", "---" })
+  require("obsidian.lsp.watchfiles").handle { { type = "changed", path = path } }
+  eq(2, rank())
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  for n = 3, 4 do
+    vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "rank: " .. n })
+    eq(n, rank())
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+  eq(2, rank())
+end
+
 return T

@@ -47,7 +47,8 @@ end
 ---@param diagnostic string|nil
 ---@return obsidian.bases.Result
 function M.stale(result, status, diagnostic)
-  local stale = vim.deepcopy(result)
+  -- Rows are immutable after publication. Only diagnostics are appended to.
+  local stale = vim.tbl_extend("force", result, { diagnostics = vim.list_slice(result.diagnostics) })
   stale.status = status
   stale.freshness = "stale"
   if diagnostic then

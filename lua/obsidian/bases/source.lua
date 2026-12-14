@@ -131,8 +131,8 @@ local function modified_markdown_buffers(scope)
   return result
 end
 
-local function overlay_modified_buffers(rows, scope)
-  for _, item in ipairs(modified_markdown_buffers(scope)) do
+local function overlay_modified_buffers(rows, overlays)
+  for _, item in ipairs(overlays) do
     local row = buffer_row(item.bufnr, item.path)
     if row then
       row._bases_revision = {
@@ -269,13 +269,13 @@ local function enrich_backlinks(rows, lookup)
   end
 end
 
-local function finish(index_rows, callback, opts, scope)
+local function prepare(index_rows, overlays, opts, scope)
   local vault = scope.vault
   local rows = {}
   for path, row in pairs(index_rows or {}) do
     rows[path] = row
   end
-  overlay_modified_buffers(rows, scope)
+  overlay_modified_buffers(rows, overlays)
   local result = {}
   for path, row in pairs(rows) do
     result[#result + 1] = query_row(path, row, vault)
@@ -290,7 +290,31 @@ local function finish(index_rows, callback, opts, scope)
   if opts.backlinks then
     enrich_backlinks(result, lookup)
   end
-  callback(result, {})
+  return result
+end
+
+-- One derived snapshot per live index, replaced on any watched change or
+-- overlay change. A fresh index (manual rescan) has a different table key.
+local snapshots = setmetatable({}, { __mode = "k" })
+
+local function collect_rows(index_rows, generation, scope, opts)
+  local overlays = modified_markdown_buffers(scope)
+  if not opts.shared then
+    return prepare(index_rows, overlays, opts, scope)
+  end
+  for _, item in ipairs(overlays) do
+    item.tick = vim.api.nvim_buf_get_changedtick(item.bufnr)
+  end
+  local cached = snapshots[index_rows]
+  if not cached or cached.generation ~= generation or not vim.deep_equal(cached.overlays, overlays) then
+    cached = { generation = generation, overlays = overlays }
+    snapshots[index_rows] = cached
+  end
+  local key = opts.backlinks and "incoming" or "ordinary"
+  if not cached[key] then
+    cached[key] = prepare(index_rows, overlays, opts, scope)
+  end
+  return cached[key]
 end
 
 local function scoped_options(opts)
@@ -305,16 +329,16 @@ local function scoped_options(opts)
 end
 
 ---@param callback fun(rows: table[], limitations: string[])
----@param opts { backlinks: boolean?, vault: string?, config_dir: string?, ignore_filters: string[]? }|nil
+---@param opts { backlinks: boolean?, shared: boolean?, vault: string?, config_dir: string?, ignore_filters: string[]? }|nil
 function M.collect(callback, opts)
   opts = opts or {}
   local scope = scoped_options(opts)
-  all_files.get(function(rows, err)
+  all_files.get(function(rows, err, generation)
     if not rows then
       callback({}, { "local all-files index failed: " .. tostring(err) })
       return
     end
-    finish(rows, callback, opts, scope)
+    callback(collect_rows(rows, generation, scope, opts), {})
   end, vault_scope.index_opts(scope))
 end
 

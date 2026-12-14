@@ -1,4 +1,5 @@
 local dependencies = require "obsidian.bases.dependencies"
+local evaluation = require "obsidian.bases.evaluation"
 local model = require "obsidian.bases.model"
 local property_types = require "obsidian.properties.types"
 local source = require "obsidian.bases.source"
@@ -430,11 +431,10 @@ function Query:refresh()
     local request = {}
     self.request = request
     local sort = sort_properties(self.definition)
-    request.cancel = worker.evaluate({
+    request.cancel = evaluation.evaluate(rows, model.identity(self.definition, self.context, backend), {
       global_filter = self.definition.filters,
       view_filter = self.definition.view.filters,
       formulas = self.definition.formulas,
-      rows = rows,
       this_file = this_file,
       property_types = types_snapshot.evaluator_types,
       sort_properties = sort,
@@ -496,10 +496,10 @@ function Query:refresh()
       for _, match in ipairs(evaluated.matches or {}) do
         local row = rows[match.index + 1]
         if row then
-          row = vim.deepcopy(row)
-          row.formulas = match.formulas or {}
-          row.sort_keys = match.sort_keys or {}
-          matched[#matched + 1] = row
+          matched[#matched + 1] = vim.tbl_extend("force", row, {
+            formulas = match.formulas or {},
+            sort_keys = match.sort_keys or {},
+          })
         end
       end
       local diagnostics = presentation_diagnostics(self.definition, types_snapshot)
@@ -543,7 +543,7 @@ function Query:refresh()
       self.current = result
       self.callback(result)
     end)
-  end, vim.tbl_extend("force", dependencies.for_definition(self.definition), scope_opts))
+  end, vim.tbl_extend("force", dependencies.for_definition(self.definition), scope_opts, { shared = true }))
 end
 
 function Query:dispose()
