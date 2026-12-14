@@ -11,6 +11,7 @@ import {
   fileValue,
   fromJs,
   isTruthy,
+  linkValue,
   listValue,
   normalizeFrontmatterProperties,
   normalizeFrontmatterValue,
@@ -37,6 +38,7 @@ function serializeDiagnostic(diagnostic) {
 // rather than walking the AST eagerly and breaking short-circuit semantics.
 class CheckedEvaluator extends Evaluator {
   failure;
+  definitionFailure;
 
   // Both files are already normalized; bypass 0.2.0's registry scan and its
   // object wrapper for `this`. A File's own `.file` field returns itself.
@@ -55,6 +57,13 @@ class CheckedEvaluator extends Evaluator {
   fileObject(file) {
     const known = this.context.byPath.get(file.path);
     return known ? fileValue(known) : nullValue();
+  }
+
+  callFile(value, name, args) {
+    // A File already has a vault-relative identity. Re-resolving its path
+    // as text can redirect a root file to a same-named sibling.
+    if (name === "asLink") return linkValue(value.path, args[0], value.path);
+    return super.callFile(value, name, args);
   }
 
   linkResolvedPath(link) {
@@ -79,8 +88,12 @@ class CheckedEvaluator extends Evaluator {
 
   evalFormula(name) {
     const error = this.context.formulaErrors?.get(name);
-    if (error) return errorValue(error);
-    if (!Object.hasOwn(this.context.formulas ?? {}, name)) return errorValue(`Unknown formula: ${name}`);
+    if (error || !Object.hasOwn(this.context.formulas ?? {}, name)) {
+      // eval() converts even thrown exceptions to Error values. Remember
+      // definition failures separately, but only for branches we reach.
+      this.definitionFailure ??= error ?? `Unknown formula: ${name}`;
+      return errorValue(this.definitionFailure);
+    }
     return super.evalFormula(name);
   }
 
@@ -179,6 +192,7 @@ function evaluateFormulas(formulaSet, context, optional) {
     }
     const property = `formula.${name}`;
     if (optional.has(property)) {
+      if (evaluator.definitionFailure) throw new Error(evaluator.definitionFailure);
       errors ??= Object.create(null);
       errors[property] = failure;
     } else if (!formulaSet.required || formulaSet.required.has(property)) {

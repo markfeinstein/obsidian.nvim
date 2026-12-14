@@ -853,6 +853,23 @@ T["queues typed row replacements against the last sent version without waiting f
   end
 end
 
+T["partial cells cannot mask syntax errors in reached dependencies"] = function()
+  local params = {
+    rows = rows,
+    view_only = true,
+    view_properties = { "formula.display" },
+    optional_formulas = { "formula.display" },
+    formulas = { broken = "1 +", display = "if(false, formula.broken, 42)" },
+  }
+  eq("current", evaluate(params).state)
+  for _, name in ipairs { "broken", "missing" } do
+    params.formulas.display = "formula." .. name
+    local result = evaluate(params)
+    eq("unsupported", result.state)
+    eq(true, result.diagnostics[1].message:find(name, 1, true) ~= nil)
+  end
+end
+
 T["errors on reached references to undefined formulas, including in filters"] = function()
   local result =
     evaluate { rows = rows, global_filter = "formula.missing == null", view_only = true, view_properties = {} }

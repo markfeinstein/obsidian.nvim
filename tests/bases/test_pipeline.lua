@@ -308,12 +308,15 @@ T["computed links use folded exact paths before aliases and never invent attachm
     [[  cover: 'link("Cover.png").asFile().path']],
     [[  sibling: 'link("./Target").asFile().path']],
     [[  root: 'link("/Target").asFile().path']],
+    [[  known: 'file("/target.md").asLink("Root")']],
+    [[  roundtrip: 'formula.known.asFile().path']],
     "views:",
     "  - type: table",
-    "    order: [formula.match, formula.absent, formula.cover, formula.sibling, formula.root, formula.jump]",
+    "    order: [formula.match, formula.absent, formula.cover, formula.sibling, formula.root, formula.jump, formula.known, formula.roundtrip]",
   }
   local row = result.rows[1]
-  eq({ "true", "true", "Cover.png", "Nested/Target.md", "target.md", "Target" }, row.cells)
+  eq({ "true", "true", "Cover.png", "Nested/Target.md", "target.md", "Target", "Root", "target.md" }, row.cells)
+  eq("target.md", row.formula_links["formula.known"].targets[1].path)
   eq("Nested/Target.md", row.formula_links["formula.jump"].targets[1].path)
 end
 
