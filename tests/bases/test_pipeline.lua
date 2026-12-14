@@ -336,4 +336,33 @@ T["hasLink respects the index even when a relative target looks like another roo
   eq({ "false", "true", "true", "false" }, result.rows[1].cells)
 end
 
+T["uses typed custom summaries after limiting and excluding hidden groups"] = function()
+  write(".obsidian/types.json", { '{"types":{"due":"date"}}' })
+  for i, hours in ipairs { 1, 999, 4, 100 } do
+    write(i .. ".md", {
+      "---",
+      "hours: " .. hours,
+      "due: 2025-12-01",
+      "done: " .. tostring(i == 1),
+      "category: " .. (i == 2 and "hidden" or "active"),
+      "---",
+    })
+  end
+  local result = evaluate {
+    "summaries:",
+    "  AverageHours: values.mean().round(3)",
+    "  CountDone: values.filter(value == true).length",
+    "  Year: values[0].year",
+    "  Unused: invalid(",
+    "views:",
+    "  - type: table",
+    "    limit: 3",
+    "    groupBy: {property: category}",
+    "    groupOrder: [active]",
+    "    order: [hours, done, due, file.name]",
+    "    summaries: {hours: AverageHours, done: CountDone, due: Year, file.name: Filled}",
+  }
+  eq({ "AverageHours: 2.5", "CountDone: 1", "Year: 2025", "Filled: 2" }, result.summary_cells)
+end
+
 return T

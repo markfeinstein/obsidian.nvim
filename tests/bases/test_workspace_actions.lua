@@ -522,4 +522,24 @@ views:
   eq(buf, child.api.nvim_get_current_buf())
 end
 
+T["keeps good footer cells and rows when one custom summary fails"] = function()
+  open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+summaries:
+  Broken: 'values.unknownMethod()'
+  Names: 'values.join(", ")'
+views:
+  - type: table
+    order: [file.name, hours]
+    summaries: {hours: Broken, file.name: Names}
+]],
+    ["A.md"] = "---\nhours: 10\n---",
+  }
+  local result = child.lua_get [[require("obsidian.bases.workspace").get(0).result]]
+  eq("partial", result.completeness)
+  eq(1, #result.rows)
+  eq({ "Names: A", "" }, result.summary_cells)
+  eq(true, result.diagnostics[1]:find("Broken", 1, true) ~= nil)
+end
+
 return T

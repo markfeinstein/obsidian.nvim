@@ -5,11 +5,13 @@ import {
   compileExpression,
   compileFormulaSet,
   createFileContext,
+  dateValue,
   errorValue,
   Evaluator,
   fileValue,
   fromJs,
   isTruthy,
+  listValue,
   normalizeFrontmatterProperties,
   normalizeFrontmatterValue,
   nullValue,
@@ -466,6 +468,31 @@ function evaluate(params) {
   };
 }
 
+// Lua has already applied temporary controls, saved limits and group visibility.
+// Only the selected columns cross back here, not another vault snapshot.
+function summarize({ jobs }) {
+  return jobs.map(({ expression, values }) => {
+    try {
+      if (typeof expression !== "string") throw new Error("expected a summary expression");
+      const compiled = compileExpression(expression);
+      if (!compiled.valid) throw new Error(compiled.diagnostics[0]?.message ?? "invalid expression");
+      const items = values.map(({ date, value }) =>
+        date !== undefined ? dateValue(date) : fromJs(value)
+      );
+      const evaluator = new CheckedEvaluator({
+        note: { values: listValue(items) },
+        file: createFileContext({ path: "" }),
+        linkResolutions: Object.create(null),
+        byPath: new Map(),
+      });
+      const result = evaluator.checked(compiled.ast);
+      return { text: result.type === "Null" ? "—" : stringifyValue(result) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+}
+
 function handle(request) {
   if (request.version !== PROTOCOL_VERSION) {
     throw new Error(
@@ -475,6 +502,7 @@ function handle(request) {
   if (request.method === "evaluate") {
     return evaluate(request.params ?? {});
   }
+  if (request.method === "summarize") return summarize(request.params);
   if (request.method === "capabilities") {
     return {
       protocol_version: PROTOCOL_VERSION,

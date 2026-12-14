@@ -102,7 +102,20 @@ function M.for_view(view)
   end
 end
 
-function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format)
+local function inputs(rows, property, value_at)
+  local items = {}
+  for i, row in ipairs(rows) do
+    local value = value_at(row, property)
+    local date = row.sort_keys and row.sort_keys[property]
+    if M.is_timestamp(property) then
+      date = value
+    end
+    items[i] = date and { date = date } or { value = value == nil and vim.NIL or value }
+  end
+  return items
+end
+
+function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format, expressions)
   if view.summaries == nil then
     return
   end
@@ -117,11 +130,18 @@ function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format
       vim.list_extend(rows, group.rows)
     end
   end
-  local cells, any = {}, false
+  local cells, any, jobs = {}, false, {}
   for i, column in ipairs(columns) do
     local name = summaries[column.property]
     cells[i] = ""
-    if name then
+    if type(name) == "string" and expressions and expressions[name] ~= nil then
+      jobs[#jobs + 1] = {
+        column = i,
+        name = name,
+        expression = expressions[name],
+        values = inputs(rows, column.property, value_at),
+      }
+    elseif name then
       local value = aggregate(rows, column.property, name, value_at, date_format)
       if value == nil then
         diagnostics[#diagnostics + 1] = ("unsupported summary %q for %s"):format(tostring(name), column.property)
@@ -131,7 +151,27 @@ function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format
       end
     end
   end
-  return any and cells or nil
+  return any and cells or nil, jobs
+end
+
+function M.finish(result, jobs, replies, err)
+  for i, job in ipairs(jobs) do
+    local reply = replies and replies[i]
+    if reply and reply.text then
+      result.summary_cells = result.summary_cells or vim.tbl_map(function()
+        return ""
+      end, result.columns)
+      result.summary_cells[job.column] = job.name .. ": " .. reply.text
+    else
+      local message = err and err.message or reply and reply.error or "no result"
+      result.completeness = "partial"
+      result.diagnostics[#result.diagnostics + 1] = ("summary %q for %s: %s"):format(
+        job.name,
+        result.columns[job.column].property,
+        message
+      )
+    end
+  end
 end
 
 return M

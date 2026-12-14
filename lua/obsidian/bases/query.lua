@@ -558,8 +558,17 @@ function Query:refresh()
       for _, row in ipairs(matched) do
         row.cells = row.cells or cells(row, result_columns, date_format)
       end
-      local summary_cells =
-        summary.cells(self.definition.view, result_columns, matched, groups, diagnostics, value_at, date_format)
+      local expressions = self.definition.raw.summaries
+      local summary_cells, jobs = summary.cells(
+        self.definition.view,
+        result_columns,
+        matched,
+        groups,
+        diagnostics,
+        value_at,
+        date_format,
+        type(expressions) == "table" and expressions or nil
+      )
       local result = {
         summary_cells = summary_cells,
         identity = model.identity(self.definition, self.context, backend),
@@ -579,8 +588,22 @@ function Query:refresh()
         matched_count = matched_count,
         comparison_snapshot = comparison_snapshot(self.definition, self.context, types_snapshot, rows),
       }
-      self.current = result
-      self.callback(result)
+      if jobs and #jobs > 0 then
+        local pending = {}
+        self.request = pending
+        pending.cancel = worker.summarize(jobs, function(replies, failure)
+          if self.serial ~= serial or self.request ~= pending then
+            return
+          end
+          self.request = nil
+          summary.finish(result, jobs, replies, failure)
+          self.current = result
+          self.callback(result)
+        end)
+      else
+        self.current = result
+        self.callback(result)
+      end
     end)
   end, vim.tbl_extend("force", dependencies.for_definition(self.definition), scope_opts, { shared = true }))
 end

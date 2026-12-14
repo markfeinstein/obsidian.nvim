@@ -249,7 +249,7 @@ end
 ---@param params table
 ---@param callback fun(result: table?, err: obsidian.bases.WorkerError?)
 ---@return fun() cancel
-function M.evaluate(params, callback)
+local function request_worker(method, params, callback)
   ---@type obsidian.bases.WorkerRequest
   local worker_request = { callback = callback, active = true, timer = nil }
   local id
@@ -329,7 +329,7 @@ function M.evaluate(params, callback)
   local encoded, request = pcall(vim.json.encode, {
     version = PROTOCOL_VERSION,
     id = id,
-    method = "evaluate",
+    method = method,
     params = params,
   })
   if not encoded then
@@ -356,6 +356,14 @@ function M.evaluate(params, callback)
     }
   end
   return cancel
+end
+
+function M.evaluate(params, callback)
+  return request_worker("evaluate", params, callback)
+end
+
+function M.summarize(jobs, callback)
+  return request_worker("summarize", { jobs = jobs }, callback)
 end
 
 function M.stop()
