@@ -7,6 +7,7 @@ local PACKAGE_VERSION = "0.2.0"
 local DEFAULT_REQUEST_TIMEOUT = 10000
 local process
 local process_generation = 0
+local snapshot
 local next_id = 0
 local pending = {}
 ---@type { node: string?, worker: string?, dependency: string?, request_timeout: integer? }
@@ -66,6 +67,7 @@ local function terminate_process(err)
   process_generation = process_generation + 1
   local current = process
   process = nil
+  snapshot = nil
   if current then
     pcall(function()
       current:kill(15)
@@ -164,6 +166,7 @@ local function dispatch_line(line)
   if response.ok then
     schedule_result(request, response.result, nil)
   else
+    snapshot = nil
     schedule_result(request, nil, {
       kind = "worker_failure",
       message = response.error and response.error.message or "evaluator request failed",
@@ -214,6 +217,7 @@ local function ensure_process()
       return
     end
     process = nil
+    snapshot = nil
     local detail = vim.trim(stderr_buffer)
     local message = ("Bases evaluator exited with code %s"):format(result.code)
     if detail ~= "" then
@@ -307,6 +311,21 @@ function M.evaluate(params, callback)
     }
   end, timeout)
 
+  -- JSONL requests run in order. Keep exactly one version on both sides;
+  -- only shared immutable index rows are eligible, never caller-owned data.
+  local next_snapshot
+  if params.indexed_links and params.rows then
+    local wire = vim.tbl_extend("force", {}, params)
+    if snapshot and snapshot.rows == params.rows and vim.deep_equal(snapshot.types, params.property_types) then
+      wire.snapshot_id = snapshot.id
+      wire.rows, wire.property_types = nil, nil
+    else
+      wire.snapshot_id = id
+      next_snapshot = { id = id, rows = params.rows, types = params.property_types }
+    end
+    params = wire
+  end
+
   local encoded, request = pcall(vim.json.encode, {
     version = PROTOCOL_VERSION,
     id = id,
@@ -324,6 +343,9 @@ function M.evaluate(params, callback)
       error("Bases evaluator process is unavailable", 0)
     end
     process:write(request .. "\n")
+    if next_snapshot then
+      snapshot = next_snapshot
+    end
   end)
   if not wrote then
     pending[id] = nil

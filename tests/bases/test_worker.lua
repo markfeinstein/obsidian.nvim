@@ -763,4 +763,44 @@ T["stopping fails active requests without reviving cancelled callbacks"] = funct
   eq(nil, cancelled_calls)
 end
 
+T["shares only the current normalized snapshot and rehydrates after restart"] = function()
+  local encode, sent = vim.json.encode, {}
+  vim.json.encode = function(value, ...)
+    if type(value) == "table" and value.method == "evaluate" then
+      sent[#sent + 1] = value.params
+    end
+    return encode(value, ...)
+  end
+  local ok, err = pcall(function()
+    local params = {
+      rows = { { file = { path = "A.md" }, note = { due = "2026-01-01" } } },
+      indexed_links = true,
+      formulas = { typed = 'due.isType("date")', here = "this.file.name" },
+      this_file = { path = "First.md" },
+      property_types = {},
+    }
+    local function run()
+      local result, failure = evaluate(params)
+      eq(nil, failure)
+      return result.matches[1].formulas
+    end
+    eq({ typed = false, here = "First" }, run())
+    params.this_file = { path = "Next.md" }
+    eq({ typed = false, here = "Next" }, run())
+    eq(sent[1].snapshot_id, sent[2].snapshot_id)
+    eq(nil, sent[2].rows)
+    params.property_types = { due = "date" }
+    eq(true, run().typed)
+    params.rows = vim.deepcopy(params.rows)
+    eq(true, run().typed)
+    worker.stop()
+    eq(true, run().typed)
+    for _, i in ipairs { 1, 3, 4, 5 } do
+      eq(true, sent[i].rows ~= nil and sent[i].snapshot_id ~= nil)
+    end
+  end)
+  vim.json.encode = encode
+  assert(ok, err)
+end
+
 return T

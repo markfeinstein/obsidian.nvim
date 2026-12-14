@@ -334,8 +334,58 @@ function formulaLinks(values, context) {
   return Object.keys(links).length ? links : undefined;
 }
 
+function prepareSnapshot({ rows = [], property_types: declaredTypes = {}, indexed_links: indexed }) {
+  // Match the property editor's exact-name-first, case-insensitive lookup.
+  // Build the fallback once per request, not once for every vault file.
+  const foldedTypes = new Map();
+  for (const [property, type] of Object.entries(declaredTypes)) {
+    const key = property.toLowerCase();
+    if (!foldedTypes.has(key)) foldedTypes.set(key, type);
+  }
+  // File normalization and link resolution are vault-wide work. Rebuilding them
+  // for every row makes evaluation quadratic in the number of vault files.
+  const files = rows.map((row) => createFileContext({
+    ...row.file,
+    path: row.file?.path ?? row.path ?? "",
+    properties: row.file?.properties ?? row.note ?? {},
+  }));
+  const linkResolutions = createLinkResolutions(files);
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  const normalizeFile = (file) => {
+    if (indexed) {
+      for (const link of [...file.links, ...file.embeds]) link.resolvedPath ??= null;
+    }
+    file.properties = normalizeTypedProperties(
+      file.properties,
+      file,
+      linkResolutions,
+      rowPropertyTypes(file.properties, declaredTypes, foldedTypes),
+    );
+    return file;
+  };
+  files.forEach(normalizeFile);
+  const normalized = rows.map((row, index) => {
+    const properties = row.note ?? {};
+    const propertyTypes = rowPropertyTypes(properties, declaredTypes, foldedTypes);
+    const file = files[index];
+    const note = normalizeTypedProperties(properties, file, linkResolutions, propertyTypes);
+    return { file, note, propertyTypes };
+  });
+  return { normalized, byPath, linkResolutions, normalizeFile };
+}
+
+let snapshot;
+function requestSnapshot(params) {
+  if (params.snapshot_id === undefined) return prepareSnapshot(params);
+  if (Array.isArray(params.rows)) {
+    snapshot = { id: params.snapshot_id, data: prepareSnapshot(params) };
+  }
+  if (snapshot?.id !== params.snapshot_id) throw new Error("Unknown vault snapshot");
+  return snapshot.data;
+}
+
 function evaluate(params) {
-  const rows = Array.isArray(params.rows) ? params.rows : [];
+  const { normalized, byPath, linkResolutions, normalizeFile } = requestSnapshot(params);
   const diagnostics = [];
   const filters = ["global_filter", "view_filter"]
     .filter((key) => params[key] !== undefined)
@@ -362,36 +412,6 @@ function evaluate(params) {
     ? params.sort_properties.filter((property) => typeof property === "string")
     : [];
 
-  // Match the property editor's exact-name-first, case-insensitive lookup.
-  // Build the fallback once per request, not once for every vault file.
-  const declaredTypes = params.property_types ?? {};
-  const foldedTypes = new Map();
-  for (const [property, type] of Object.entries(declaredTypes)) {
-    const key = property.toLowerCase();
-    if (!foldedTypes.has(key)) foldedTypes.set(key, type);
-  }
-  // File normalization and link resolution are vault-wide work. Rebuilding them
-  // for every row makes evaluation quadratic in the number of vault files.
-  const files = rows.map((row) => createFileContext({
-    ...row.file,
-    path: row.file?.path ?? row.path ?? "",
-    properties: row.file?.properties ?? row.note ?? {},
-  }));
-  const linkResolutions = createLinkResolutions(files);
-  const byPath = new Map(files.map((file) => [file.path, file]));
-  const normalizeFile = (file) => {
-    if (params.indexed_links) {
-      for (const link of [...file.links, ...file.embeds]) link.resolvedPath ??= null;
-    }
-    file.properties = normalizeTypedProperties(
-      file.properties,
-      file,
-      linkResolutions,
-      rowPropertyTypes(file.properties, declaredTypes, foldedTypes),
-    );
-    return file;
-  };
-  files.forEach(normalizeFile);
   const thisFile = params.this_file
     ? normalizeFile(createFileContext({
         ...params.this_file,
@@ -399,12 +419,8 @@ function evaluate(params) {
       }))
     : undefined;
   const matches = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    const properties = row.note ?? {};
-    const propertyTypes = rowPropertyTypes(properties, declaredTypes, foldedTypes);
-    const file = files[index];
-    const note = normalizeTypedProperties(properties, file, linkResolutions, propertyTypes);
+  for (let index = 0; index < normalized.length; index += 1) {
+    const { file, note, propertyTypes } = normalized[index];
     const context = {
       note,
       file,

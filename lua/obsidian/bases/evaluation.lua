@@ -2,6 +2,9 @@
 -- Do not cache answers: expressions can depend on now() and today().
 local worker = require "obsidian.bases.worker"
 local pending = {}
+-- Source rows are immutable; a new index generation, overlay or backlink
+-- requirement produces a different list. Don't retain retired snapshots.
+local packed = setmetatable({}, { __mode = "k" })
 local M = {}
 
 local function subscribe(job, callback)
@@ -29,12 +32,12 @@ function M.evaluate(rows, identity, params, callback)
   local cancel = subscribe(job, callback)
   -- Keep cache entries (tasks, headings, source spans), absolute paths and
   -- revisions on the Lua side. Match indexes still address the original rows.
-  local payload = vim.tbl_extend("force", params, {
-    indexed_links = true,
-    rows = vim.tbl_map(function(row)
+  if not packed[rows] then
+    packed[rows] = vim.tbl_map(function(row)
       return { note = row.note, file = row.file }
-    end, rows),
-  })
+    end, rows)
+  end
+  local payload = vim.tbl_extend("force", params, { indexed_links = true, rows = packed[rows] })
   job.cancel = worker.evaluate(payload, function(result, err)
     pending[job] = nil
     for _, listener in ipairs(vim.tbl_keys(job.listeners)) do
