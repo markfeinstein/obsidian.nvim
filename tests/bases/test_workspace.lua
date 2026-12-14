@@ -1847,6 +1847,7 @@ vim.tbl_map(function(row) return row.file.path end, require("obsidian.bases.work
 
   child.cmd("edit " .. vim.fn.fnameescape(files["Other.md"]))
   child.api.nvim_buf_set_lines(source_buf, 4, 5, false, { "    name: Refreshed" })
+  child.api.nvim_buf_set_lines(source_buf, 0, 0, false, { "# Heading" })
   child.lua(([[require("obsidian.bases.workspace").refresh(%d)]]):format(workspace_buf))
   h.child_wait(
     child,
@@ -1856,6 +1857,10 @@ return result.status == "ready" and result.view_name == "Refreshed"
 ]]):format(workspace_buf),
     { timeout = 5000, desc = "refresh from the pinned fenced source" }
   )
+  local ns = child.api.nvim_create_namespace "obsidian-bases-fences"
+  eq(1, #child.api.nvim_buf_get_extmarks(source_buf, ns, 0, -1, {}))
+  child.api.nvim_buf_delete(workspace_buf, {})
+  eq(0, #child.api.nvim_buf_get_extmarks(source_buf, ns, 0, -1, {}))
 end
 
 for _, layout in ipairs { "table", "list", "kanban", "cards" } do

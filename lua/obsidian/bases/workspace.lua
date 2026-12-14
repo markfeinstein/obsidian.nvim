@@ -1625,6 +1625,9 @@ function M.close(buf)
   if state.query then
     state.query:dispose()
   end
+  if state.spec.dispose then
+    state.spec.dispose()
+  end
   if state.unregister then
     state.unregister()
   end
