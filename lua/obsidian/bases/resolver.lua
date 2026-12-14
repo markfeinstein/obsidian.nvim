@@ -134,15 +134,19 @@ function M.load(path, view, scope)
 end
 
 ---@param target string|nil
----@param opts { source_path: string? }|?
+---@param opts { source_path: string?, scope: obsidian.bases.VaultScope? }|?
 ---@return { path: string, view: string|nil, context_path: string, scope: obsidian.bases.VaultScope, load: fun(selection: string|integer?): obsidian.bases.Definition?, string?, "parse"? }|nil
 ---@return string|nil
 function M.resolve(target, opts)
   opts = opts or {}
   local source_path = opts.source_path or vim.api.nvim_buf_get_name(0)
-  local scope, scope_err = vault_scope.capture(source_path)
+  local scope = opts.scope
   if not scope then
-    return nil, scope_err
+    local scope_err
+    scope, scope_err = vault_scope.capture(source_path)
+    if not scope then
+      return nil, scope_err
+    end
   end
   if
     source_path ~= ""

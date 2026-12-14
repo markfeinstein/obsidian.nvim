@@ -1,41 +1,21 @@
-local api = require "obsidian.api"
 local resolver = require "obsidian.bases.resolver"
 local vault_scope = require "obsidian.bases.scope"
 
 local M = {}
 
-local function eligible(path)
-  local workspace_config = api.find_workspace(path)
-  if not workspace_config then
-    return false
-  end
-  local scope = vault_scope.capture(path)
-  if not scope or not vault_scope.contains(scope, path) then
-    return false
-  end
-  return require("obsidian.index.files").path_filter(vault_scope.index_opts(scope))(path)
-end
-
 ---@param buf integer
-function M.maybe_open(buf)
-  local bases = Obsidian and Obsidian.opts and Obsidian.opts.bases
-  if not bases or not bases.standalone or bases.standalone.auto_open ~= true then
-    return
-  end
-  if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
-    return
-  end
-  if vim.b[buf].obsidian_bases_raw == true then
+---@param scope obsidian.bases.VaultScope?
+function M.maybe_open(buf, scope)
+  scope = scope or require("obsidian")._standalone_bases_scope(buf)
+  if not scope then
     return
   end
   local path = vim.api.nvim_buf_get_name(buf)
-  if path == "" or require("obsidian.filetypes").extension(path) ~= "base" or not eligible(path) then
+  local included = require("obsidian.index.files").path_filter(vault_scope.index_opts(scope))
+  if not vault_scope.contains(scope, path) or not included(path) then
     return
   end
-  if vim.api.nvim_get_current_buf() ~= buf then
-    return
-  end
-  local spec, err = resolver.resolve(nil, { source_path = path })
+  local spec, err = resolver.resolve(nil, { source_path = path, scope = scope })
   if not spec then
     require("obsidian.log").err(err or "Could not resolve Base definition")
     return

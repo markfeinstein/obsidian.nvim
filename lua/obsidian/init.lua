@@ -44,12 +44,28 @@ end
 obsidian.register_command = require("obsidian.commands").register
 obsidian.register_lsp_command = require("obsidian.lsp.commands").register
 
--- Check the active workspace's options at open time, not just during setup.
+-- A .base file can open before the active workspace changes. Resolve the
+-- target first, without loading any Bases modules when auto-open is disabled.
+function obsidian._standalone_bases_scope(buf)
+  if vim.api.nvim_get_current_buf() ~= buf or vim.b[buf].obsidian_bases_raw then
+    return
+  end
+  local path = vim.api.nvim_buf_get_name(buf)
+  if require("obsidian.filetypes").extension(path) ~= "base" then
+    return
+  end
+  local workspace = obsidian.api.find_workspace(path)
+  local opts = workspace and obsidian.api._workspace_opts(workspace)
+  if opts and opts.bases.standalone.auto_open == true then
+    return require("obsidian.bases.scope").new(workspace.root, opts)
+  end
+end
+
 function obsidian._setup_standalone_bases()
   local function maybe_open(buf)
-    local bases = Obsidian and Obsidian.opts and Obsidian.opts.bases
-    if bases and bases.standalone and bases.standalone.auto_open == true then
-      require("obsidian.bases.standalone").maybe_open(buf)
+    local scope = obsidian._standalone_bases_scope(buf)
+    if scope then
+      require("obsidian.bases.standalone").maybe_open(buf, scope)
     end
   end
 
@@ -61,10 +77,7 @@ function obsidian._setup_standalone_bases()
     end),
   })
   vim.schedule(function()
-    local buf = vim.api.nvim_get_current_buf()
-    if require("obsidian.filetypes").extension(vim.api.nvim_buf_get_name(buf)) == "base" then
-      maybe_open(buf)
-    end
+    maybe_open(vim.api.nvim_get_current_buf())
   end)
 end
 

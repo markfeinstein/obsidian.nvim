@@ -107,6 +107,42 @@ return state.result.status == "ready" and state.result.rows[1].file.path == "Sec
   eq(true, child.wo.wrap)
 end
 
+for _, enabled in ipairs { true, false } do
+  T["uses the target vault's standalone auto_open=" .. tostring(enabled)] = function()
+    local files = h.child_mock_vault_contents(child, {
+      ["Source.md"] = "body",
+      ["Target/.obsidian/types.json"] = "{}",
+      ["Target/Standalone.base"] = "views:\n  - type: table",
+    })
+    child.lua(
+      [[
+local enabled = ...
+Obsidian.opts.bases.standalone.auto_open = not enabled
+local target = require("obsidian.workspace").new {
+  path = tostring(Obsidian.dir / "Target"),
+  overrides = { bases = { standalone = { auto_open = enabled } } },
+}
+table.insert(Obsidian.workspaces, target)
+vim.cmd.runtime "plugin/obsidian.lua"
+]],
+      { enabled }
+    )
+    child.cmd("edit " .. vim.fn.fnameescape(files["Source.md"]))
+    child.cmd("edit " .. vim.fn.fnameescape(files["Target/Standalone.base"]))
+    -- Drain the scheduled BufReadPost callback, including when it declines.
+    h.child_await(child, "vim.schedule(function() done(true) end)")
+    if enabled then
+      eq(
+        tostring(child.Obsidian.dir / "Target"),
+        child.lua_get [[require("obsidian.bases.workspace").get(0).scope.vault]]
+      )
+    else
+      eq(files["Target/Standalone.base"], child.api.nvim_buf_get_name(0))
+      eq(false, child.lua_get [[package.loaded["obsidian.bases.standalone"] ~= nil]])
+    end
+  end
+end
+
 T["does not auto-open outside-vault Base files"] = function()
   local outside = vim.fn.tempname() .. ".base"
   vim.fn.writefile({ "views:", "  - type: table" }, outside)
