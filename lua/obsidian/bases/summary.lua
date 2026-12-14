@@ -1,0 +1,125 @@
+-- Table summaries use typed values, never the formatted or clipped cells.
+local M = {}
+
+function M.is_timestamp(property)
+  return property == "file.mtime" or property == "file.ctime"
+end
+
+function M.datetime(milliseconds)
+  return os.date("%Y-%m-%d %H:%M", math.floor(milliseconds / 1000))
+end
+
+local function empty(value)
+  return value == nil or value == vim.NIL or value == "" or (type(value) == "table" and not next(value))
+end
+
+local numeric = { Sum = true, Average = true, Min = true, Max = true, Median = true, Range = true, Stddev = true }
+local counts = { Checked = true, Unchecked = true, Empty = true, Filled = true, Unique = true }
+
+local function aggregate(rows, property, name, value_at)
+  if not counts[name] and not numeric[name] and name ~= "Earliest" and name ~= "Latest" then
+    return nil
+  end
+  local n, total, mean, squares = 0, 0, 0, 0
+  local low, high, dates
+  local seen, numbers = {}, {}
+  for _, row in ipairs(rows) do
+    local value = value_at(row, property)
+    local date = row.sort_keys and row.sort_keys[property]
+    if M.is_timestamp(property) then
+      date = value
+    end
+    if counts[name] then
+      if name == "Unique" then
+        if not empty(value) then
+          local key = vim.json.encode(date or value)
+          if not seen[key] then
+            seen[key] = true
+            n = n + 1
+          end
+        end
+      elseif
+        (name == "Checked" and value == true)
+        or (name == "Unchecked" and value == false)
+        or (name == "Empty" and empty(value))
+        or (name == "Filled" and not empty(value))
+      then
+        n = n + 1
+      end
+    else
+      local x = date or value
+      local is_date = date ~= nil
+      if
+        type(x) == "number"
+        and (is_date and (name == "Earliest" or name == "Latest" or name == "Range") or not is_date and numeric[name])
+      then
+        if dates ~= nil and dates ~= is_date then
+          return nil
+        end
+        dates = is_date
+        n = n + 1
+        total = total + x
+        local delta = x - mean
+        mean = mean + delta / n
+        squares = squares + delta * (x - mean)
+        low = math.min(low or x, x)
+        high = math.max(high or x, x)
+        if name == "Median" then
+          numbers[n] = x
+        end
+      end
+    end
+  end
+  if counts[name] then
+    return n
+  elseif name == "Sum" then
+    return total
+  elseif n == 0 then
+    return "—"
+  elseif name == "Earliest" or name == "Latest" then
+    return M.datetime(name == "Earliest" and low or high)
+  elseif name == "Range" then
+    return dates and (("%g s"):format((high - low) / 1000)) or (high - low)
+  elseif name == "Median" then
+    table.sort(numbers)
+    return (numbers[math.ceil(n / 2)] + numbers[math.floor(n / 2) + 1]) / 2
+  elseif name == "Stddev" then
+    return math.sqrt(squares / n)
+  elseif name == "Average" then
+    return mean
+  end
+  return name == "Min" and low or high
+end
+
+function M.cells(view, columns, rows, groups, diagnostics, value_at)
+  if view.summaries == nil then
+    return
+  end
+  if (view.type and view.type ~= "table") or type(view.summaries) ~= "table" or vim.islist(view.summaries) then
+    diagnostics[#diagnostics + 1] = "summaries require a table view with a property-to-summary mapping"
+    return
+  end
+  if groups then
+    rows = {}
+    for _, group in ipairs(groups) do
+      vim.list_extend(rows, group.rows)
+    end
+  end
+  local cells, any = {}, false
+  for i, column in ipairs(columns) do
+    local name = view.summaries[column.property]
+    cells[i] = ""
+    if name then
+      local value = aggregate(rows, column.property, name, value_at)
+      if value == nil then
+        diagnostics[#diagnostics + 1] = ("unsupported summary %q for %s"):format(tostring(name), column.property)
+      else
+        cells[i] = name .. ": " .. tostring(value)
+        any = true
+      end
+    end
+  end
+  return any and cells or nil
+end
+
+return M

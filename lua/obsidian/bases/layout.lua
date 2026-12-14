@@ -27,10 +27,13 @@ local function truncate(value, width)
   return prefix .. ellipsis
 end
 
-local function table_widths(rows, columns)
+local function table_widths(rows, columns, summary_cells)
   local widths = {}
   for index, column in ipairs(columns) do
     widths[index] = math.min(40, math.max(3, vim.fn.strdisplaywidth(single_line(column.label))))
+  end
+  for index, cell in ipairs(summary_cells or {}) do
+    widths[index] = math.min(40, math.max(widths[index], vim.fn.strdisplaywidth(single_line(cell))))
   end
   for _, row in ipairs(rows) do
     for index, cell in ipairs(row.cells or {}) do

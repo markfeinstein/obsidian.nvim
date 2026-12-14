@@ -248,4 +248,30 @@ T["does not reuse a prepared snapshot after a watched change or a buffer edit"] 
   eq(2, rank())
 end
 
+T["formats timestamps only for display and summarizes typed values after limiting"] = function()
+  write("A.md", { "---", "amount: 5", "done: true", "category: x", "---" })
+  write("B.md", { "---", "amount: 0", "done: false", "category: x", "---" })
+  write("C.md", { "---", "amount: 99", "done: true", "category: y", "---" })
+  local result = evaluate {
+    "formulas:",
+    "  double: amount * 2",
+    "views:",
+    "  - type: table",
+    "    limit: 2",
+    "    order: [file.name, file.mtime, amount, formula.double, done, category]",
+    "    summaries:",
+    "      amount: Sum",
+    "      done: Checked",
+    "      category: Unique",
+    "      formula.double: Average",
+    "      file.name: Filled",
+    "      file.mtime: Earliest",
+  }
+  local first = result.rows[1]
+  eq("number", type(first.file.mtime))
+  local stamp = os.date("%Y-%m-%d %H:%M", math.floor(first.file.mtime / 1000))
+  eq(stamp, first.cells[2])
+  eq({ "Filled: 2", "Earliest: " .. stamp, "Sum: 5", "Average: 5", "Checked: 1", "Unique: 1" }, result.summary_cells)
+end
+
 return T

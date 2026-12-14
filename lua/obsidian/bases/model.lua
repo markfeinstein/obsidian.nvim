@@ -14,6 +14,7 @@ local M = {}
 ---@field view_type string|nil
 ---@field view table|nil
 ---@field columns table[]
+---@field summary_cells string[]?
 ---@field rows table[]
 ---@field groups table[]|nil
 ---@field grouping table|nil

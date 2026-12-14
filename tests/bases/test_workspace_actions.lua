@@ -113,4 +113,27 @@ T["keeps the verified frame stale while the definition cannot be parsed"] = func
   )
 end
 
+T["summary footer is not a result and omits hidden groups"] = function()
+  open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: table
+    order: [amount]
+    groupBy: {property: status}
+    groupOrder: [open]
+    summaries: {amount: Sum}]],
+    ["One.md"] = "---\nstatus: open\namount: 42\n---",
+    ["Two.md"] = "---\nstatus: done\namount: 99\n---",
+  }
+  eq(
+    true,
+    child.lua [[
+    local state = require("obsidian.bases.workspace").get(0)
+    local n = vim.api.nvim_buf_line_count(0)
+    return vim.api.nvim_buf_get_lines(0, n-1, n, false)[1]:find("Sum: 42",1,true) ~= nil
+      and state.line_rows[n] == nil and state.line_paths[n] == nil
+  ]]
+  )
+end
+
 return T

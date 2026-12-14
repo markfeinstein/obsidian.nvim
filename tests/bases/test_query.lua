@@ -757,4 +757,41 @@ T["passes active properties including invisible formula dependencies to the work
     :refresh()
 end
 
+T["aggregates numeric values, false, zero, and empties without coercing strings"] = function()
+  local summary = require "obsidian.bases.summary"
+  local rows = {}
+  for _, v in ipairs { false, 0, 2, 4, 2, "5", "", vim.NIL, {} } do
+    rows[#rows + 1] = { note = { x = v } }
+  end
+  local function run(name)
+    local diagnostics = {}
+    local cells = summary.cells(
+      { summaries = { x = name } },
+      { { property = "x" } },
+      rows,
+      nil,
+      diagnostics,
+      query.value_at
+    )
+    return cells and cells[1] or diagnostics[1]
+  end
+  for name, expected in pairs {
+    Average = 2,
+    Sum = 8,
+    Min = 0,
+    Max = 4,
+    Median = 2,
+    Range = 4,
+    Unique = 5,
+    Checked = 0,
+    Unchecked = 1,
+    Empty = 3,
+    Filled = 6,
+  } do
+    eq(name .. ": " .. expected, run(name))
+  end
+  eq("Stddev: " .. math.sqrt(2), run "Stddev")
+  eq('unsupported summary "Custom" for x', run "Custom")
+end
+
 return T

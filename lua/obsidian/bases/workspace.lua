@@ -329,7 +329,7 @@ local function render(state, result)
         state.line_rows[line] = row
       end
     else
-      widths = widths or layout.table_widths(result.rows, result.columns)
+      widths = widths or layout.table_widths(result.rows, result.columns, result.summary_cells)
       local rendered_table, column_spans = layout.table_lines(rows, result.columns, widths)
       state.column_spans = column_spans
       vim.list_extend(lines, rendered_table)
@@ -367,6 +367,12 @@ local function render(state, result)
     end
   else
     append_rows(result.rows)
+  end
+
+  if result.summary_cells then
+    widths = widths or layout.table_widths(result.rows, result.columns, result.summary_cells)
+    local footer = layout.table_lines({ { cells = result.summary_cells } }, result.columns, widths)
+    vim.list_extend(lines, footer, 2)
   end
 
   -- Headers, group labels, diagnostics, and list rows can also contain controls.

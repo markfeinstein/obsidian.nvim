@@ -3,6 +3,7 @@ local evaluation = require "obsidian.bases.evaluation"
 local model = require "obsidian.bases.model"
 local property_types = require "obsidian.properties.types"
 local source = require "obsidian.bases.source"
+local summary = require "obsidian.bases.summary"
 local worker = require "obsidian.bases.worker"
 
 local M = {}
@@ -105,6 +106,16 @@ local function sort_properties(definition)
         properties[#properties + 1] = spec.property
       end
     end
+  end
+  -- Ask the evaluator for date instants even when the summary column
+  -- is not used to sort the view.
+  if type(definition.view.summaries) == "table" then
+    for property in pairs(definition.view.summaries) do
+      if type(property) == "string" and not vim.tbl_contains(properties, property) then
+        properties[#properties + 1] = property
+      end
+    end
+    table.sort(properties)
   end
   return properties
 end
@@ -287,10 +298,6 @@ local function presentation_diagnostics(definition, types_snapshot)
   then
     diagnostics[#diagnostics + 1] =
       "cards sizing and image-layout settings are preserved; the native renderer uses fixed terminal cells"
-  end
-  local summaries = definition.raw.summaries
-  if definition.view.summaries ~= nil or (type(summaries) == "table" and next(summaries) ~= nil) then
-    diagnostics[#diagnostics + 1] = "summaries are not rendered in this initial slice"
   end
   local order = definition.view.order
   if type(order) == "table" and vim.islist(order) then
@@ -519,10 +526,16 @@ function Query:refresh()
       for _, row in ipairs(matched) do
         row.cells = {}
         for _, column in ipairs(result_columns) do
-          row.cells[#row.cells + 1] = display_value(value_at(row, column.property))
+          local value = value_at(row, column.property)
+          row.cells[#row.cells + 1] = summary.is_timestamp(column.property)
+              and type(value) == "number"
+              and summary.datetime(value)
+            or display_value(value)
         end
       end
+      local summary_cells = summary.cells(self.definition.view, result_columns, matched, groups, diagnostics, value_at)
       local result = {
+        summary_cells = summary_cells,
         identity = model.identity(self.definition, self.context, backend),
         status = "ready",
         freshness = "current",
