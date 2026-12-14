@@ -2,6 +2,7 @@ local Document = require "obsidian.parse.document"
 local Note = require "obsidian.note"
 local Range = require "obsidian.range"
 local fs = require "obsidian.fs"
+local frontmatter = require "obsidian.frontmatter"
 local parse_refs = require "obsidian.parse.refs"
 local parse_tasks = require "obsidian.parse.line.tasks"
 local tags = require "obsidian.tag"
@@ -90,7 +91,7 @@ function M.build_from_lines(abs_path, lines, stat, opts)
   end
 
   local document = Document.parse(lines)
-  local ok, note = pcall(Note.from_lines, lines, abs_path, {
+  local ok, note, warnings = pcall(Note.from_lines, lines, abs_path, {
     collect_sections = true,
     max_lines = #lines,
     document = document,
@@ -189,7 +190,14 @@ function M.build_from_lines(abs_path, lines, stat, opts)
   if #tags_lower > 0 then
     row.tags = tags_lower
   end
-  if next(properties) ~= nil then
+  if
+    opts.preserve_properties
+    and document.frontmatter
+    and (document.frontmatter.termination ~= "delimiter" or warnings[1] == frontmatter.INVALID_YAML)
+  then
+    -- Keep file-only matches, but never send an incomplete or non-mapping root as properties.
+    row.invalid_frontmatter = true
+  elseif next(properties) ~= nil then
     row.properties = properties
   end
   if #headings > 0 then

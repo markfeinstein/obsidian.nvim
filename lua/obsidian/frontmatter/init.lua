@@ -2,6 +2,9 @@ local M = {}
 local yaml = require "obsidian.yaml"
 local validator = require "obsidian.frontmatter.validator"
 
+-- Keep syntax failures distinct from validation warnings for individual properties.
+M.INVALID_YAML = "Invalid frontmatter YAML"
+
 ---@param list string[]
 local function sort_by_list(list)
   return function(a, b)
@@ -62,13 +65,16 @@ end
 ---@return obsidian.yaml.Element[] elements Raw scalar occurrences before validation/normalization.
 M.parse = function(frontmatter_lines, path, opts)
   local ok, data, _, elements = pcall(yaml.loads, frontmatter_lines, opts)
-  if type(data) ~= "table" then
-    data = {}
+  if not ok or (data ~= nil and type(data) ~= "table") then
+    return {}, {}, { M.INVALID_YAML }, elements or {}
   end
-  if not ok then
-    return {}, {}, {}, {}
+  if data == nil then
+    return {}, {}, {}, elements
   end
   local metadata, ret, errors = {}, {}, {}
+  if vim.islist(data) or data[1] ~= nil then
+    errors[1] = M.INVALID_YAML
+  end
   for k, v in pairs(data) do
     if validator[k] ~= nil then
       local value, err = validator[k](v, tostring(path))

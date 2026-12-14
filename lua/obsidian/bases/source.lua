@@ -46,7 +46,7 @@ local function query_row(path, row, vault)
   end
   local properties = vim.deepcopy(row.properties or {})
   local note = vim.deepcopy(properties)
-  if row.aliases and note.aliases == nil then
+  if row.aliases and not row.invalid_frontmatter and note.aliases == nil then
     note.aliases = vim.deepcopy(row.aliases)
   end
   local revision = row._bases_revision
@@ -274,6 +274,8 @@ local function enrich_backlinks(rows, lookup)
   end
 end
 
+local max_invalid_paths = 5
+
 local function prepare(index_rows, overlays, opts, scope)
   local vault = scope.vault
   local rows = {}
@@ -289,13 +291,23 @@ local function prepare(index_rows, overlays, opts, scope)
     return left.path < right.path
   end)
   local lookup = link_lookup(result)
+  local limitations, invalid = {}, 0
   for _, row in ipairs(result) do
     enrich_outgoing(row, lookup, vault)
+    if row.cache.invalid_frontmatter then
+      invalid = invalid + 1
+      if invalid <= max_invalid_paths then
+        limitations[#limitations + 1] = "Invalid frontmatter YAML: " .. vim.fn.strtrans(row.file.path)
+      end
+    end
+  end
+  if invalid > max_invalid_paths then
+    limitations[#limitations + 1] = ("Invalid frontmatter YAML in %d more notes"):format(invalid - max_invalid_paths)
   end
   if opts.backlinks then
     enrich_backlinks(result, lookup)
   end
-  return result
+  return result, limitations
 end
 
 -- One derived snapshot per live index, replaced on any watched change or
@@ -317,9 +329,10 @@ local function collect_rows(index_rows, generation, scope, opts)
   end
   local key = opts.backlinks and "incoming" or "ordinary"
   if not cached[key] then
-    cached[key] = prepare(index_rows, overlays, opts, scope)
+    local rows, limitations = prepare(index_rows, overlays, opts, scope)
+    cached[key] = { rows = rows, limitations = limitations }
   end
-  return cached[key]
+  return cached[key].rows, vim.list_slice(cached[key].limitations)
 end
 
 local function scoped_options(opts)
@@ -343,7 +356,7 @@ function M.collect(callback, opts)
       callback({}, { "local all-files index failed: " .. tostring(err) })
       return
     end
-    callback(collect_rows(rows, generation, scope, opts), {})
+    callback(collect_rows(rows, generation, scope, opts))
   end, vault_scope.index_opts(scope))
 end
 

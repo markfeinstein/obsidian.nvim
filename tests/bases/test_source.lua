@@ -111,6 +111,72 @@ T["collects arbitrary files with lossless note properties"] = function()
   eq(nil, rows[note].file.backlinks)
 end
 
+T["reports duplicate YAML keys on empty filter results and keeps file-only matches"] = function()
+  local path = write("Notes/Bad.md", { "---", "status: open", "status: closed", "---", "body" })
+  write("Plain.md", { "body" })
+  write("Empty.md", { "---", "# comment", "---" })
+  local null = write("Null.md", { "---", "status: null", "---" })
+  local function query_filter(filter)
+    local definition = assert(require("obsidian.bases.definition").parse {
+      "filters: '" .. filter .. "'",
+      "views:",
+      "  - type: table",
+      "    order: [file.name, status]",
+    })
+    local result
+    local query = require("obsidian.bases.query").new(definition, { vault = root }, function(value)
+      if value.status ~= "refreshing" then
+        result = value
+      end
+    end)
+    query:refresh()
+    h.wait(function()
+      return result ~= nil
+    end, { desc = "frontmatter diagnostic query" })
+    query:dispose()
+    eq("ready", result.status)
+    return result
+  end
+
+  local filtered = query_filter 'status == "open"'
+  eq(0, #filtered.rows)
+  eq("partial", filtered.completeness)
+  eq({ "Invalid frontmatter YAML: Notes/Bad.md" }, filtered.diagnostics)
+  local all = query_filter 'file.ext == "md"'
+  eq(4, #all.rows)
+  eq(filtered.diagnostics, all.diagnostics)
+  eq({}, by_path(all.rows)[path].note)
+  eq(vim.NIL, by_path(all.rows)[null].note.status)
+
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  buffers[#buffers + 1] = buf
+  vim.api.nvim_buf_set_lines(buf, 2, 3, false, {})
+  local fixed = query_filter 'status == "open"'
+  eq("complete", fixed.completeness)
+  eq({}, fixed.diagnostics)
+  eq(1, #fixed.rows)
+  eq(path, fixed.rows[1].path)
+  vim.api.nvim_buf_set_lines(buf, 2, 2, false, { "status: duplicate" })
+  eq(filtered.diagnostics, query_filter('status == "open"').diagnostics)
+end
+
+T["bounds invalid frontmatter paths in sorted order for disk and shared sources"] = function()
+  for i = 1, 5 do
+    write("Bad" .. i .. ".md", { "---", "status: open", "status: closed", "---" })
+  end
+  write("Sequence.md", { "---", "- item", "---" })
+  write("Unclosed.md", { "---", "status: old" })
+  for _, shared in ipairs { false, true } do
+    local rows, limitations = collect { shared = shared }
+    eq(7, #rows)
+    eq(6, #limitations)
+    eq("Invalid frontmatter YAML: Bad1.md", limitations[1])
+    eq("Invalid frontmatter YAML: Bad5.md", limitations[5])
+    eq("Invalid frontmatter YAML in 2 more notes", limitations[6])
+  end
+end
+
 T["keeps inline tags separate from frontmatter properties in queries and overlays"] = function()
   local inline = write("Inline.md", { "body #inline" })
   local tagged = write("Tagged.md", { "---", "tags: [frontmatter]", "---", "body #body" })
