@@ -6,6 +6,7 @@ local log = require "obsidian.log"
 local Path = require "obsidian.path"
 local util = require "obsidian.util"
 local uri = require "obsidian.uri"
+local guard = require "obsidian.util.rename_file"
 
 ---@alias obsidian.RenameAttachmentOpts obsidian.attachment.RenameOpts
 ---@class obsidian.attachment.RenameOpts : obsidian.attachment.ResolveOpts
@@ -103,7 +104,7 @@ end
 
 ---@param old_path obsidian.Path
 ---@param new_path obsidian.Path
----@param callback fun(edit: lsp.WorkspaceEdit, meta: obsidian.attachment.RenameMeta)
+---@param callback fun(edit: lsp.WorkspaceEdit, meta: obsidian.attachment.RenameMeta, lines: obsidian.rename.MatchedLines)
 local function build_edit(old_path, new_path, callback)
   local old_basename = assert(old_path.name, "attachment has no basename")
   attachment._find_async(old_basename, { filename = tostring(old_path) }, function(attachments)
@@ -128,10 +129,11 @@ local function build_edit(old_path, new_path, callback)
           local files = {}
           local file_order = {}
           local processed_lines = {}
+          local matched_lines = {}
           local count = 0
 
           for _, match in ipairs(matches) do
-            local match_path = tostring(Path.new(match.path.text):resolve { strict = true })
+            local match_path = tostring(Path.new(match.path.text):resolve())
             local line = match.line_number - 1
             local line_key = match_path .. ":" .. line
             if not processed_lines[line_key] then
@@ -144,6 +146,8 @@ local function build_edit(old_path, new_path, callback)
                       files[match_path] = {}
                       file_order[#file_order + 1] = match_path
                     end
+                    matched_lines[match_path] = matched_lines[match_path] or {}
+                    matched_lines[match_path][line + 1] = match.lines.text:gsub("\r?\n$", "")
                     for _, edit in ipairs(reference_edits(ref, old_path, new_path)) do
                       files[match_path][#files[match_path] + 1] = {
                         range = {
@@ -191,7 +195,7 @@ local function build_edit(old_path, new_path, callback)
             path_lookup = path_lookup,
             old_path = tostring(old_path),
             new_path = tostring(new_path),
-          })
+          }, matched_lines)
         end)
       end
     )
@@ -218,23 +222,29 @@ function M.rename(src, new_name, opts, callback)
       return fail(resolve_err or "Failed to resolve attachment", callback)
     end
 
-    local old_path = Path.new(path):resolve { strict = true }
+    local old_path = Path.new(path)
     local new_path, name_err = new_attachment_path(old_path, new_name)
     if not new_path then
       return fail(name_err or "Invalid attachment name", callback)
     end
-    new_path = new_path:resolve()
-
     if tostring(old_path) == tostring(new_path) then
       return fail("Identical attachment name", callback)
-    elseif new_path:exists() then
+    elseif guard.destination_exists(tostring(new_path)) then
       return fail("Attachment with same name exists", callback)
     end
 
-    build_edit(old_path, new_path, function(edit, meta)
-      if opts.apply ~= false then
-        vim.lsp.util.apply_workspace_edit(edit, opts.offset_encoding or "utf-8")
-        vim.cmd "silent! wall"
+    local state = guard.capture(tostring(old_path), tostring(new_path))
+    local source_err = guard.check_source(state)
+    if source_err then
+      return fail(source_err, callback)
+    end
+    build_edit(old_path, new_path, function(edit, meta, matched_lines)
+      local failure = guard.prepare(state, meta, matched_lines) or guard.finish(state, edit, meta, opts, callback)
+      if failure then
+        return fail(failure, callback)
+      end
+      if opts.apply == false then
+        return
       end
       if callback then
         callback(nil, edit, meta)

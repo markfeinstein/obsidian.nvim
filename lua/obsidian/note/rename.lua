@@ -6,6 +6,7 @@ local api = require "obsidian.api"
 local log = require "obsidian.log"
 local refs = require "obsidian.parse.refs"
 local search = require "obsidian.search"
+local guard = require "obsidian.util.rename_file"
 local uri = require "obsidian.uri"
 
 ---@param new_name string
@@ -134,7 +135,7 @@ M.validate = function(note, new_name, opts)
 
   local old_path = opts.old_path or tostring(note.path)
   local new_path = opts.new_path or (vim.fs.joinpath(vim.fs.dirname(old_path), new_name) .. ".md")
-  if tostring(new_path) ~= old_path and Path.new(new_path):exists() then
+  if tostring(new_path) ~= old_path and guard.destination_exists(new_path) then
     return false, "Note with same name exists"
   end
 
@@ -143,7 +144,7 @@ end
 
 ---@param path_pairs { old_path: string, new_path: string }[]
 ---@param opts? { include_file_rename: boolean|?, include_stem_refs: boolean|?, dir: string|obsidian.Path|? }
----@param callback fun(edit: lsp.WorkspaceEdit|nil, meta: obsidian.note.RenameMeta)
+---@param callback fun(edit: lsp.WorkspaceEdit|nil, meta: obsidian.note.RenameMeta, lines: obsidian.rename.MatchedLines)
 M.build_edit_for_paths = function(path_pairs, opts, callback)
   opts = opts or {}
 
@@ -180,6 +181,7 @@ M.build_edit_for_paths = function(path_pairs, opts, callback)
     local file_edits = {}
     local file_order = {}
     local processed_lines = {}
+    local matched_lines = {}
 
     for _, match in ipairs(matches) do
       local match_path = tostring(match.path)
@@ -199,6 +201,8 @@ M.build_edit_for_paths = function(path_pairs, opts, callback)
               file_order[#file_order + 1] = match_path
             end
 
+            matched_lines[match_path] = matched_lines[match_path] or {}
+            matched_lines[match_path][match.line] = match.text
             file_edits[match_path][#file_edits[match_path] + 1] = {
               range = {
                 start = { line = match.line - 1, character = start_col },
@@ -228,7 +232,7 @@ M.build_edit_for_paths = function(path_pairs, opts, callback)
         edits = file_edits[path],
       }
 
-      buf_list[#buf_list + 1] = vim.fn.bufnr(path, true)
+      buf_list[#buf_list + 1] = vim.fn.bufadd(path)
       path_lookup[path] = true
     end
 
@@ -254,14 +258,14 @@ M.build_edit_for_paths = function(path_pairs, opts, callback)
       buf_list = buf_list,
       old_path = first and first.old_path or "",
       new_path = first and first.new_path or "",
-    })
+    }, matched_lines)
   end, { refs = search_refs, dir = dir })
 end
 
 ---@param note obsidian.Note
 ---@param new_name string
 ---@param opts? obsidian.note.RenameOpts
----@param callback fun(edit: lsp.WorkspaceEdit|nil, meta: obsidian.note.RenameMeta)
+---@param callback fun(edit: lsp.WorkspaceEdit|nil, meta: obsidian.note.RenameMeta, lines: obsidian.rename.MatchedLines)
 M.build_edit = function(note, new_name, opts, callback)
   opts = opts or {}
   new_name = normalize_name(new_name)
@@ -281,40 +285,76 @@ M.build_edit = function(note, new_name, opts, callback)
   }, callback)
 end
 
----@param note obsidian.Note
----@param new_name string
----@param meta obsidian.note.RenameMeta
-local function finish_rename(note, new_name, meta)
-  local current_file = vim.api.nvim_buf_get_name(0)
-  local new_path = meta.new_path
-  local old_path = meta.old_path
-
-  if not note.bufnr then
-    note.bufnr = vim.fn.bufnr(new_path, true)
+-- Build the ID patch from the current document, not the Note captured before
+-- search. Apply it once, with the references, before Neovim's :saveas.
+local function add_id_edit(state, edit, new_name, matched_lines)
+  local buf = state.files[state.old_path].buf
+  local current = require("obsidian.note").from_buffer(buf)
+  local doc = current:parsed_document()
+  current.path = Path.new(state.new_path)
+  current.id = new_name
+  if not current:should_save_frontmatter() then
+    return
   end
 
-  -- Ensure files with renamed refs display correctly.
-  for _, bufnr in ipairs(meta.buf_list) do
-    if vim.api.nvim_buf_is_valid(bufnr) then
-      vim.bo[bufnr].filetype = "markdown"
+  local row, first, last, text = 0, 0, 0, nil
+  if not doc.frontmatter then
+    local lines = current:frontmatter_lines {}
+    if #lines == 0 then
+      return
+    end
+    text = table.concat(lines, "\n") .. "\n"
+  else
+    local unsafe = "Cannot safely update frontmatter ID: " .. state.old_path
+    local body = doc.frontmatter.body_range
+    if not doc:replaceable_frontmatter_range() or not body then
+      return unsafe
+    end
+    local yaml = require "obsidian.yaml"
+    local ok, props, _, elements =
+      pcall(yaml.loads, vim.list_slice(doc.lines, body.start_row + 1, body.end_row), { base_row = body.start_row })
+    if not ok or (props and (type(props) ~= "table" or vim.islist(props))) then
+      return unsafe
+    end
+    local configured = Obsidian.opts.frontmatter.func(current)
+    if not configured or configured.id == nil then
+      return
+    end
+    text = yaml.dumps(configured.id)
+    if text:find("\n", 1, true) then
+      return unsafe
+    end
+    if props and props.id ~= nil then
+      local range
+      for _, element in ipairs(elements) do
+        if #element.path == 1 and element.path[1] == "id" then
+          if range then
+            return unsafe
+          end
+          range = element.range
+        end
+      end
+      if not range or range.start_row ~= range.end_row then
+        return unsafe
+      end
+      row, first, last = range.start_row, range.start_col, range.end_col
+      if matched_lines[state.old_path] and matched_lines[state.old_path][row + 1] then
+        return unsafe
+      end
+      if first == last then
+        text = " " .. text
+      end
+    else
+      row = body.start_row
+      text = "id: " .. text .. "\n"
     end
   end
 
-  note.id = new_name
-  note.path = Path.new(new_path)
-  note:update_frontmatter(note.bufnr)
-
-  vim.cmd "silent! wall"
-  require("obsidian.cache").notes.rename(old_path, new_path)
-  if current_file == old_path then
-    vim.cmd("edit " .. vim.fn.fnameescape(new_path))
-  elseif current_file ~= "" then
-    vim.cmd("edit " .. vim.fn.fnameescape(current_file))
-  end
-
-  require("obsidian.lsp").start(note.bufnr or vim.api.nvim_get_current_buf())
-
-  log.info("renamed " .. meta.count .. " reference(s) across " .. vim.tbl_count(meta.path_lookup) .. " file(s)")
+  local change = {
+    textDocument = { uri = vim_uri.from_fname(state.old_path), version = vim.NIL },
+    edits = { { range = require("obsidian.util.rename").range(row, first, last), newText = text } },
+  }
+  table.insert(edit.documentChanges, #edit.documentChanges, change)
 end
 
 ---@param note obsidian.Note
@@ -358,21 +398,38 @@ M.rename = function(note, new_name, opts, callback)
     return fail(err, callback)
   end
 
-  M.build_edit(note, new_name, opts, function(edit, meta)
-    if opts.apply ~= false and edit then
-      vim.lsp.util.apply_workspace_edit(edit, opts.offset_encoding or "utf-8")
+  local state = guard.capture(old_path, new_path, note.bufnr)
+  state.references_only = opts.include_file_rename == false
+  local source_err = guard.check_source(state)
+  if source_err and opts.apply ~= false then
+    return fail(source_err, callback)
+  end
+  M.build_edit(note, new_name, opts, function(edit, meta, matched_lines)
+    if not edit then
+      if callback then
+        callback(nil, edit, meta)
+      end
+      return
     end
-
-    if callback then
-      callback(nil, edit, meta)
+    local failure = guard.prepare(state, meta, matched_lines)
+    if not failure and not state.references_only and opts.update_buffers ~= false then
+      failure = add_id_edit(state, edit, new_name, matched_lines)
     end
-
-    if opts.update_buffers ~= false then
-      -- Run after the edit has been applied. With opts.apply=false the caller is
-      -- expected to apply the returned edit synchronously from the callback.
-      vim.schedule(function()
-        finish_rename(note, new_name, meta)
-      end)
+    failure = failure or guard.finish(state, edit, meta, opts, callback)
+    if failure then
+      return fail(failure, callback)
+    end
+    if opts.apply ~= false then
+      if not state.references_only and opts.update_buffers ~= false then
+        note.id = new_name
+        note.path = Path.new(new_path)
+        note.bufnr = state.files[old_path].buf
+        require("obsidian.cache").notes.rename(old_path, new_path)
+      end
+      log.info("renamed " .. meta.count .. " reference(s) across " .. vim.tbl_count(meta.path_lookup) .. " file(s)")
+      if callback then
+        callback(nil, edit, meta)
+      end
     end
   end)
 end

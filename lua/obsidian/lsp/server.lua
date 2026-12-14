@@ -20,13 +20,23 @@ return function(dispatchers)
 
     --- Deliver response and bookkeeping on the main thread exactly once.
     local responded = false
-    local function deliver(err, result)
+    local function deliver(err, result, rename_state)
       if responded then
         return
       end
       responded = true
       vim.schedule(function()
-        callback(err, result, id)
+        if method == "textDocument/rename" and rename_state then
+          local failure = require("obsidian.util.rename_file").run(rename_state, function()
+            callback(err, result, id)
+          end)
+          if failure then
+            log.err(failure)
+            callback(nil, nil, id)
+          end
+        else
+          callback(err, result, id)
+        end
         if notify_reply_callback then
           notify_reply_callback(id)
         end

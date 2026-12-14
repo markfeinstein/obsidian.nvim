@@ -5,7 +5,7 @@ local Path = obsidian.Path
 local api = obsidian.api
 local rename = require "obsidian.note.rename"
 
-local function apply_reference_edit(edit, meta, kind, name, dispatchers)
+local function apply_reference_edit(edit, meta, kind, name, dispatchers, matched_lines)
   if not edit then
     return
   end
@@ -20,6 +20,16 @@ local function apply_reference_edit(edit, meta, kind, name, dispatchers)
     local choice = api.confirm(prompt)
     if choice ~= "Yes" then
       return
+    end
+  end
+
+  if matched_lines then
+    local guard = require "obsidian.util.rename_file"
+    local state = guard.capture(meta.old_path, meta.new_path)
+    state.references_only = true
+    local err = guard.prepare(state, meta, matched_lines) or guard.validate(state)
+    if err then
+      return obsidian.log.err(err)
     end
   end
 
@@ -44,8 +54,8 @@ local function rename_note(file, dispatchers)
     new_path = new_path,
     include_file_rename = false,
     dir = api.resolve_workspace_dir(new_path),
-  }, function(edit, meta)
-    apply_reference_edit(edit, meta, "note", new_name, dispatchers)
+  }, function(edit, meta, matched_lines)
+    apply_reference_edit(edit, meta, "note", new_name, dispatchers, matched_lines)
   end)
 end
 
@@ -73,8 +83,8 @@ local function rename_folder(file, dispatchers)
     include_file_rename = false,
     include_stem_refs = false,
     dir = api.resolve_workspace_dir(new_folder),
-  }, function(edit, meta)
-    apply_reference_edit(edit, meta, "folder", new_folder.name or tostring(new_folder), dispatchers)
+  }, function(edit, meta, matched_lines)
+    apply_reference_edit(edit, meta, "folder", new_folder.name or tostring(new_folder), dispatchers, matched_lines)
   end)
 end
 

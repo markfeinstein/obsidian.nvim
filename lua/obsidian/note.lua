@@ -1026,7 +1026,9 @@ end
 ---
 ---@return obsidian.Note
 Note.from_buffer = function(bufnr, opts)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not bufnr or bufnr == 0 then
+    bufnr = vim.api.nvim_get_current_buf()
+  end
   local path = vim.api.nvim_buf_get_name(bufnr)
   local document = require("obsidian.document").get(bufnr)
   opts = vim.deepcopy(opts or {})
@@ -1250,6 +1252,10 @@ end
 ---
 ---@return boolean updated If the the frontmatter was updated.
 Note.update_frontmatter = function(self, bufnr)
+  if bufnr and vim.b[bufnr].obsidian_rename_destination == vim.api.nvim_buf_get_name(bufnr) then
+    -- RenameFile's :saveas already includes the targeted ID edit.
+    return false
+  end
   if not self:should_save_frontmatter() then
     return false
   end
@@ -1525,14 +1531,13 @@ Note.save_to_buffer = function(self, opts)
     bufnr = self.bufnr or 0
   end
 
-  local frontmatter_range = self:parsed_document():replaceable_frontmatter_range()
-  local frontmatter_end_row = frontmatter_range and frontmatter_range.end_row or 0
-
-  ---@type string[]
-  local current_lines = {}
-  if self.has_frontmatter then
-    current_lines = vim.api.nvim_buf_get_lines(bufnr, 0, frontmatter_end_row, false)
+  local document = require("obsidian.document").get(bufnr)
+  local frontmatter_range = document:replaceable_frontmatter_range()
+  if document.frontmatter and not frontmatter_range then
+    return false
   end
+  local frontmatter_end_row = frontmatter_range and frontmatter_range.end_row or 0
+  local current_lines = vim.api.nvim_buf_get_lines(bufnr, 0, frontmatter_end_row, false)
 
   ---@type string[]
   local new_lines

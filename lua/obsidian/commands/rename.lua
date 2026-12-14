@@ -5,7 +5,7 @@ local log = require("obsidian").log
 --- (`vim.lsp.buf.rename` renames the element under the cursor instead.)
 ---@param data obsidian.commands.Args
 return function(data)
-  local note = api.current_note(0)
+  local note = api.current_note(vim.api.nvim_get_current_buf())
   if not note then
     return log.err "Current buffer is not a note inside the vault"
   end
@@ -16,12 +16,6 @@ return function(data)
   end
   if new_name == "" then
     return log.warn "Aborted"
-  end
-
-  -- Same as the LSP handler: ripgrep must see the saved contents.
-  local ok, err = pcall(vim.cmd.wall)
-  if not ok then
-    return log.err(err or "failed writing all buffers before renaming, abort")
   end
 
   -- The no-op callback makes name collisions log instead of raising.

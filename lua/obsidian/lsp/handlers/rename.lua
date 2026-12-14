@@ -12,24 +12,22 @@ return function(params, handler, _)
   local source_path = vim.api.nvim_buf_get_name(bufnr)
   local workspace_dir = api.resolve_workspace_dir(source_path)
 
-  local ok, error = pcall(vim.cmd.wall)
-
-  if not ok then
-    return log.err(error and error or "failed writing all buffers before renaming, abort")
-  end
-
   local target = rename.target_at(bufnr, position)
   if not target then
     return handler(nil, nil)
   end
 
-  local function do_rename(note)
-    note:rename(new_name, { apply = false }, function(err, edit)
-      if err or not edit then
-        return handler(nil, {})
-      end
-      handler(nil, edit)
-    end)
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local function done(err, edit, _, state)
+    if
+      not vim.api.nvim_buf_is_loaded(bufnr)
+      or vim.api.nvim_buf_get_name(bufnr) ~= source_path
+      or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick
+    then
+      log.err "Rename request buffer changed"
+      return handler(nil, nil)
+    end
+    handler(nil, not err and edit or nil, state)
   end
 
   if target.kind == "note" and target.ref then
@@ -39,12 +37,9 @@ return function(params, handler, _)
         handler(nil, nil)
         return
       end
-      do_rename(notes[1])
+      notes[1]:rename(new_name, { apply = false }, done)
     end, { dir = workspace_dir, buf_dir = source_path ~= "" and vim.fs.dirname(source_path) or nil })
   else
-    local function done(err, edit)
-      handler(nil, not err and edit or nil)
-    end
     local opts = { apply = false }
     if target.kind == "block" then
       require("obsidian.block").rename(bufnr, target.id --[[@as string]], new_name, opts, done)

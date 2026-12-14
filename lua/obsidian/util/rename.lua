@@ -114,6 +114,22 @@ M.to_workspace_edit = function(file_edits)
   return #changes > 0 and { documentChanges = changes } or nil
 end
 
+local function collect_live_refs(out, path, document, targets)
+  for row, line in ipairs(document.lines) do
+    for _, ref in ipairs(refs.extract(line, { row = row - 1, lexical = true })) do
+      local origin = Range.new(row - 1, ref.range.start_col, row - 1, ref.range.start_col + 1)
+      if
+        (ref.kind == "wiki" or ref.kind == "markdown")
+        and targets[ref.target:lower():gsub("^%.?/", "")]
+        and not document:intersects(origin, Document.INLINE_EXCLUSIONS)
+        and not document:intersects(ref.range, Document.COMMENTS)
+      then
+        out[#out + 1] = { path = path, row = row - 1, ref = ref }
+      end
+    end
+  end
+end
+
 --- Every ref pointing at the note of `bufnr`: `[[#...]]` refs of the buffer itself
 --- plus every link to the note found in the vault. The vault search already drops
 --- code and comments.
@@ -129,30 +145,42 @@ M.collect_refs = function(bufnr, callback)
   ---@type obsidian.rename.CollectedRef[]
   local out = {}
   local own = M.path_key(vim.api.nvim_buf_get_name(bufnr))
-  local document = BufferDocument.get(bufnr)
-  for row, line in ipairs(document.lines) do
-    for _, ref in ipairs(refs.extract(line, { row = row - 1, lexical = true })) do
-      local origin = Range.new(row - 1, ref.range.start_col, row - 1, ref.range.start_col + 1)
+  collect_live_refs(out, own, BufferDocument.get(bufnr), { [""] = true })
+
+  local dir = api.resolve_workspace_dir(note.path)
+  search.find_backlinks_async(note, function(matches)
+    -- A previous LSP edit may have shifted or removed the on-disk matches.
+    -- Use live coordinates in every modified note, without writing it first.
+    local dirty = {}
+    local targets = {}
+    for _, target in ipairs(note:get_reference_paths { urlencode = true }) do
+      targets[target:lower()] = true
+    end
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      local path = vim.api.nvim_buf_get_name(buf)
       if
-        ref.target == ""
-        and not document:intersects(origin, Document.INLINE_EXCLUSIONS)
-        and not document:intersects(ref.range, Document.COMMENTS)
+        vim.api.nvim_buf_is_loaded(buf)
+        and vim.bo[buf].modified
+        and require("obsidian.filetypes").kind(path) == "note"
+        and require("obsidian.util.fs").is_subpath(path, tostring(dir))
       then
-        out[#out + 1] = { path = own, row = row - 1, ref = ref }
+        path = M.path_key(path)
+        dirty[path] = true
+        collect_live_refs(out, path, BufferDocument.get(buf), targets)
       end
     end
-  end
-
-  search.find_backlinks_async(note, function(matches)
     for _, match in ipairs(matches) do
-      for _, ref in ipairs(refs.extract(match.text, { row = match.line - 1, lexical = true })) do
-        if ref.range.start_col + (ref.embed and 1 or 0) == match.start then
-          out[#out + 1] = { path = M.path_key(match.path), row = match.line - 1, ref = ref }
+      local path = M.path_key(match.path)
+      if not dirty[path] then
+        for _, ref in ipairs(refs.extract(match.text, { row = match.line - 1, lexical = true })) do
+          if ref.range.start_col + (ref.embed and 1 or 0) == match.start then
+            out[#out + 1] = { path = path, row = match.line - 1, ref = ref }
+          end
         end
       end
     end
     callback(out)
-  end, { dir = api.resolve_workspace_dir(note.path) })
+  end, { dir = dir })
 end
 
 --- `(opts, callback)` of a rename: `opts` may be the callback itself. Returns nil when
