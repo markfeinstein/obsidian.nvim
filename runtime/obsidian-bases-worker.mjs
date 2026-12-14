@@ -2,7 +2,6 @@ import readline from "node:readline";
 import {
   compatibilityProfile,
   compileExpression,
-  compileFilter,
   compileFormulaSet,
   createFileContext,
   Evaluator,
@@ -26,15 +25,6 @@ function serializeDiagnostic(diagnostic) {
   };
 }
 
-function combineFilters(globalFilter, viewFilter) {
-  const filters = [globalFilter, viewFilter].filter(
-    (filter) => filter !== null && filter !== undefined,
-  );
-  if (filters.length === 0) return null;
-  if (filters.length === 1) return filters[0];
-  return { and: filters };
-}
-
 // Version 0.2.0 can coerce nested Error values to booleans (including inside
 // !, &&, ||, if(), and list predicates). Observe the nodes actually evaluated,
 // rather than walking the AST eagerly and breaking short-circuit semantics.
@@ -54,26 +44,42 @@ class CheckedEvaluator extends Evaluator {
   }
 }
 
-// Structured filters need the same check before combining expression leaves.
-function compileFilterPredicate(filter) {
-  if (filter === null || filter === undefined) return () => true;
-  if (filter && typeof filter === "object" && !filter.type) {
-    for (const operator of ["and", "or", "not"]) {
-      if (filter[operator] === undefined) continue;
-      const values = Array.isArray(filter[operator])
-        ? filter[operator]
-        : [filter[operator]];
-      const children = values.map(compileFilterPredicate);
-      if (operator === "or") {
-        return (context) => children.some((child) => child(context));
-      }
-      const all = (context) => children.every((child) => child(context));
-      return operator === "not" ? (context) => !all(context) : all;
+// Version 0.2.0 treats unknown operators and null children as match-all.
+// Validate the whole tree up front, but only evaluate leaves reached at runtime.
+function compileFilterPredicate(filter, path, diagnostics) {
+  if (typeof filter === "string" && filter.trim()) {
+    const compiled = compileExpression(filter);
+    for (const diagnostic of compiled.diagnostics) {
+      diagnostics.push(serializeDiagnostic({
+        ...diagnostic,
+        message: `${path}: ${diagnostic.message}`,
+      }));
     }
-    return () => true;
+    return (context) => isTruthy(new CheckedEvaluator(context).checked(compiled.ast));
   }
-  const compiled = compileExpression(filter);
-  return (context) => isTruthy(new CheckedEvaluator(context).checked(compiled.ast));
+
+  const keys = filter && typeof filter === "object" && !Array.isArray(filter)
+    ? Object.keys(filter)
+    : [];
+  const [operator] = keys;
+  if (keys.length !== 1 || !["and", "or", "not"].includes(operator)) {
+    diagnostics.push(serializeDiagnostic({
+      code: "invalid-filter",
+      message: `${path}: expected an expression or exactly one of and, or, not` +
+        (keys.length ? `; found ${keys.join(", ")}` : ""),
+    }));
+    return;
+  }
+  const value = filter[operator];
+  const childPath = `${path}.${operator}`;
+  const children = Array.isArray(value)
+    ? value.map((child, i) => compileFilterPredicate(child, `${childPath}[${i + 1}]`, diagnostics))
+    : [compileFilterPredicate(value, childPath, diagnostics)];
+  if (operator === "or") {
+    return (context) => children.some((child) => child(context));
+  }
+  const all = (context) => children.every((child) => child(context));
+  return operator === "not" ? (context) => !all(context) : all;
 }
 
 function evaluateFormulas(formulaSet, context) {
@@ -201,10 +207,11 @@ function createLinkResolutions(files) {
 
 function evaluate(params) {
   const rows = Array.isArray(params.rows) ? params.rows : [];
-  const combinedFilter = combineFilters(params.global_filter, params.view_filter);
-  const filter = compileFilter(combinedFilter);
-  const diagnostics = filter.diagnostics.map(serializeDiagnostic);
-  if (!filter.valid) {
+  const diagnostics = [];
+  const filters = ["global_filter", "view_filter"]
+    .filter((key) => params[key] !== undefined)
+    .map((key) => compileFilterPredicate(params[key], key, diagnostics));
+  if (diagnostics.length > 0) {
     return {
       state: "unsupported",
       matches: [],
@@ -223,7 +230,6 @@ function evaluate(params) {
     };
   }
 
-  const matchesFilter = compileFilterPredicate(combinedFilter);
   const sortProperties = Array.isArray(params.sort_properties)
     ? params.sort_properties.filter((property) => typeof property === "string")
     : [];
@@ -277,7 +283,7 @@ function evaluate(params) {
       propertyTypes,
     };
     try {
-      if (matchesFilter(context)) {
+      if (filters.every((matches) => matches(context))) {
         const formulaValues = evaluateFormulas(formulaSet, context);
         matches.push({
           index,

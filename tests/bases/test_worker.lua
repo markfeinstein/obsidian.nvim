@@ -62,6 +62,48 @@ T["evaluates structured filters without JavaScript eval"] = function()
   )
 end
 
+T["rejects malformed filters once at the offending path before matching rows"] = function()
+  for _, key in ipairs { "global_filter", "view_filter" } do
+    for _, case in ipairs {
+      { { all = { "true" } }, "all" },
+      { { ["and"] = { "true" }, extra = "true" }, "extra" },
+      { { ["and"] = "true", ["or"] = "false" }, "or" },
+      { { "true" }, key },
+      { vim.NIL, key },
+      { vim.empty_dict(), key },
+      { { ["not"] = vim.NIL }, ".not" },
+      { { ["or"] = { "true", vim.NIL } }, ".or[2]" },
+      { { ["or"] = { "true", { ["not"] = { { any = "false" } } } } }, ".or[2].not[1]" },
+      { { ["and"] = { { "true" } } }, ".and[1]" },
+      { { ["and"] = { "   " } }, ".and[1]" },
+      { { ["and"] = { false } }, ".and[1]" },
+      { { ["and"] = { { type = "Literal", value = true } } }, ".and[1]" },
+    } do
+      local result, err = evaluate { [key] = case[1], rows = rows }
+      eq(nil, err)
+      eq("unsupported", result.state)
+      eq({}, result.matches)
+      eq(1, #result.diagnostics)
+      local diagnostic = result.diagnostics[1]
+      eq("invalid-filter", diagnostic.code)
+      eq(1, diagnostic.message:find(key, 1, true))
+      eq(true, diagnostic.message:find(case[2], 1, true) ~= nil)
+    end
+  end
+end
+
+T["combines nested global and view filters without evaluating skipped leaves"] = function()
+  local result, err = evaluate {
+    rows = rows,
+    global_filter = { ["not"] = { ["or"] = { 'status == "done"', "priority < 1" } } },
+    view_filter = { ["and"] = { 'status == "active"', { ["or"] = { "priority == 2", "nonexistentFunction()" } } } },
+  }
+  eq(nil, err)
+  eq("current", result.state)
+  eq(1, #result.matches)
+  eq(0, result.matches[1].index)
+end
+
 T["reuses vault context without changing row-local formulas or file properties"] = function()
   local result, err = evaluate {
     global_filter = 'file.properties.status == "active" && formula.score == 4',
