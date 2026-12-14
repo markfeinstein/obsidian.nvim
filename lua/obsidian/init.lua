@@ -44,6 +44,30 @@ end
 obsidian.register_command = require("obsidian.commands").register
 obsidian.register_lsp_command = require("obsidian.lsp.commands").register
 
+-- Check the active workspace's options at open time, not just during setup.
+function obsidian._setup_standalone_bases()
+  local function maybe_open(buf)
+    local bases = Obsidian and Obsidian.opts and Obsidian.opts.bases
+    if bases and bases.standalone and bases.standalone.auto_open == true then
+      require("obsidian.bases.standalone").maybe_open(buf)
+    end
+  end
+
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
+    group = vim.api.nvim_create_augroup("obsidian.bases.standalone", { clear = true }),
+    pattern = "*.base",
+    callback = vim.schedule_wrap(function(args)
+      maybe_open(args.buf)
+    end),
+  })
+  vim.schedule(function()
+    local buf = vim.api.nvim_get_current_buf()
+    if require("obsidian.filetypes").extension(vim.api.nvim_buf_get_name(buf)) == "base" then
+      maybe_open(buf)
+    end
+  end)
+end
+
 --- Setup a new Obsidian client. This should only be called once from an Nvim session.
 ---
 ---@param user_opts obsidian.config
@@ -109,7 +133,7 @@ obsidian.setup = function(user_opts)
 
   -- Register autocmds for keymaps, options and custom callbacks
   require "obsidian.autocmds"
-  require("obsidian.bases.standalone").setup()
+  obsidian._setup_standalone_bases()
 
   -- Set global client.
   obsidian._client = client

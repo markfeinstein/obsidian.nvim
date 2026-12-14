@@ -1,13 +1,12 @@
 local resolver = require "obsidian.bases.resolver"
 local vault_scope = require "obsidian.bases.scope"
-local workspace = require "obsidian.bases.workspace"
 
 local M = {}
 
 ---@param spec table
 ---@return integer
 function M.open_spec(spec)
-  return workspace.open(spec)
+  return require("obsidian.bases.workspace").open(spec)
 end
 
 ---@param target string|nil
@@ -19,7 +18,7 @@ function M.open(target, opts)
   if not spec then
     return nil, err
   end
-  return workspace.open(spec), nil
+  return M.open_spec(spec), nil
 end
 
 ---@param query string|nil

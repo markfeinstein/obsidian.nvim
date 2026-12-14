@@ -1,16 +1,8 @@
 local api = require "obsidian.api"
 local resolver = require "obsidian.bases.resolver"
 local vault_scope = require "obsidian.bases.scope"
-local workspace = require "obsidian.bases.workspace"
 
 local M = {}
-
-local group
-
-local function enabled()
-  local bases = Obsidian and Obsidian.opts and Obsidian.opts.bases
-  return bases and bases.standalone and bases.standalone.auto_open == true
-end
 
 local function eligible(path)
   local workspace_config = api.find_workspace(path)
@@ -26,7 +18,11 @@ end
 
 ---@param buf integer
 function M.maybe_open(buf)
-  if not enabled() or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
+  local bases = Obsidian and Obsidian.opts and Obsidian.opts.bases
+  if not bases or not bases.standalone or bases.standalone.auto_open ~= true then
+    return
+  end
+  if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
     return
   end
   if vim.b[buf].obsidian_bases_raw == true then
@@ -44,7 +40,7 @@ function M.maybe_open(buf)
     require("obsidian.log").err(err or "Could not resolve Base definition")
     return
   end
-  workspace.open(spec, { current = true, raw_buf = buf })
+  require("obsidian.bases.workspace").open(spec, { current = true, raw_buf = buf })
 end
 
 ---@param path string|nil
@@ -52,7 +48,8 @@ end
 ---@return integer|nil
 function M.open_raw(path, workspace_buf)
   workspace_buf = workspace_buf or vim.api.nvim_get_current_buf()
-  local state = workspace.get(workspace_buf)
+  local workspace = package.loaded["obsidian.bases.workspace"]
+  local state = workspace and workspace.get(workspace_buf)
   path = path or (state and state.spec.path) or vim.api.nvim_buf_get_name(workspace_buf)
   if path == "" or require("obsidian.filetypes").extension(path) ~= "base" then
     require("obsidian.log").err "No standalone .base definition is available"
@@ -72,29 +69,11 @@ function M.open_raw(path, workspace_buf)
 end
 
 function M.setup()
-  if group then
-    return
-  end
-  group = vim.api.nvim_create_augroup("obsidian.bases.standalone", { clear = true })
-  vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
-    group = group,
-    pattern = "*.base",
-    callback = function(args)
-      vim.schedule(function()
-        M.maybe_open(args.buf)
-      end)
-    end,
-  })
-  vim.schedule(function()
-    M.maybe_open(vim.api.nvim_get_current_buf())
-  end)
+  require("obsidian")._setup_standalone_bases()
 end
 
 function M.stop()
-  if group then
-    pcall(vim.api.nvim_del_augroup_by_id, group)
-    group = nil
-  end
+  pcall(vim.api.nvim_del_augroup_by_name, "obsidian.bases.standalone")
 end
 
 return M

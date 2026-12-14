@@ -15,14 +15,16 @@ end
 ---@param handler fun(_:any, locations: lsp.Location[])
 return function(params, handler)
   local bufnr = vim_uri.to_buf(params.textDocument.uri)
-  local inline_path = require("obsidian.bases.inline").definition_path(bufnr, params.position)
+  local inline = package.loaded["obsidian.bases.inline"]
+  local inline_path = inline and inline.definition_path(bufnr, params.position)
   if inline_path then
     return handler(nil, { file_location(inline_path) })
   end
 
-  local bases = require("obsidian.bases.workspace").row_at_position(bufnr, params.position)
-  if bases then
-    return handler(nil, { file_location(bases.path) })
+  local workspace = package.loaded["obsidian.bases.workspace"]
+  local row = workspace and workspace.row_at_position(bufnr, params.position)
+  if row then
+    return handler(nil, { file_location(row.path) })
   end
 
   local link, _, range = api.cursor_link(bufnr, params.position)
