@@ -224,6 +224,11 @@ T["keeps inline tags separate from frontmatter properties in queries and overlay
   eq(1, #result.rows)
   eq("Tagged.md", result.rows[1].file.path)
   eq({ "Tagged", "frontmatter" }, result.rows[1].cells)
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "---", "tags: []", "aliases: []", "---" })
+  rows = by_path(collect())
+  eq({}, rows[inline].file.properties.tags)
+  eq({}, rows[inline].file.properties.aliases)
+  eq({}, source.context_file(inline).properties.tags)
   eq({ "body #inline" }, vim.fn.readfile(inline))
 end
 

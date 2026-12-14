@@ -368,6 +368,31 @@ T["uses typed custom summaries after limiting and excluding hidden groups"] = fu
   eq({ "AverageHours: 2.5", "CountDone: 1", "Year: 2025", "Filled: 2" }, result.summary_cells)
 end
 
+T["does not turn a YAML block header comment into an outgoing link"] = function()
+  write("Source.md", { "---", "summary: | # was [[Ghost]]", "  before", "  # [[Real]]", "---" })
+  write("Ghost.md", { "old" })
+  write("Real.md", { "new" })
+  local result = evaluate { [[filters: 'file.backlinks.length > 0']], "views: [{type: table}]" }
+  eq(1, result.matched_count)
+  eq("Real.md", result.rows[1].file.path)
+end
+
+T["hasProperty distinguishes absent and explicitly empty tag and alias lists"] = function()
+  write("None.md", { "#inline" })
+  write("Empty.md", { "---", "tags: []", "aliases: []", "---", "#inline" })
+  write("Full.md", { "---", "tags: [work]", "aliases: [Book]", "---" })
+  local result =
+    evaluate { [[filters: 'file.hasProperty("tags") && file.hasProperty("aliases")']], "views: [{type: table}]" }
+  eq(2, result.matched_count)
+  eq("Empty.md", result.rows[1].file.path)
+  eq({}, result.rows[1].file.properties.tags)
+  eq({}, result.rows[1].file.properties.aliases)
+  eq({ "inline" }, result.rows[1].file.tags)
+  eq("Full.md", result.rows[2].file.path)
+  local compact = require("obsidian.cache.note").build(root .. "/Empty.md", root)
+  eq(nil, compact.properties)
+end
+
 T["only follows YAML value links, never comment links or link-shaped keys"] = function()
   write("Source.md", { "---", 'author: "[[B#Heading]]" # was [[C]]', "# [[C]]", "---", "[body](D.md)" })
   for _, path in ipairs { "B.md", "C.md", "D.md" } do

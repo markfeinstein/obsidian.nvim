@@ -74,6 +74,7 @@ end
 ---@field has_frontmatter boolean|?
 ---@field frontmatter_end_line integer|? Deprecated; use note:parsed_document():replaceable_frontmatter_range() instead.
 ---@field frontmatter_elements obsidian.yaml.Element[]? Scalar occurrences in document coordinates.
+---@field declared_empty_lists table<string, boolean>? Explicit empty lists otherwise indistinguishable from Note.new defaults.
 ---@field anchor_links table<string, obsidian.note.HeaderAnchor>|?
 ---@field blocks table<string, obsidian.note.Block>?
 ---@field block_candidates obsidian.Section[]|? paragraphs that can receive block identifiers.
@@ -1173,6 +1174,9 @@ Note.from_lines = function(lines, path, opts)
   end
   n.has_frontmatter = has_frontmatter
   n.frontmatter_elements = frontmatter_elements
+  if (tags and #tags == 0) or (aliases and #aliases == 0) then
+    n.declared_empty_lists = { tags = tags ~= nil and #tags == 0, aliases = aliases ~= nil and #aliases == 0 }
+  end
   n.contents = contents
   n.raw_contents = raw_contents
   n.anchor_links = anchor_links

@@ -54,7 +54,9 @@ local function inside_value(range, elements)
       break
     end
     if Range.contains_range(element.range, range) then
-      return true
+      -- Multiline scalar ranges include the "|" indicator. Everything
+      -- after the indicator on its own line is a comment, not body text.
+      return element.range.start_row == element.range.end_row or range.start_row > element.range.start_row
     end
   end
   return false
@@ -117,10 +119,11 @@ function M.build_from_lines(abs_path, lines, stat, opts)
   end
 
   local properties = vim.deepcopy(note.metadata or {})
-  if #note.aliases == 0 then
+  local declared = opts.preserve_properties and note.declared_empty_lists
+  if #note.aliases == 0 and not (declared and declared.aliases) then
     properties.aliases = nil
   end
-  if #note.tags == 0 then
+  if #note.tags == 0 and not (declared and declared.tags) then
     properties.tags = nil
   end
   if not opts.preserve_properties then
