@@ -313,7 +313,7 @@ function createLinkResolutions(files) {
     }
   }
   const exact = Object.assign(notePaths, paths);
-  return { exact, aliases };
+  return { exact, aliases, paths };
 }
 
 // Mirror source.lua's wiki precedence for targets computed at query time.
@@ -329,13 +329,19 @@ function indexedLinkPath(target, source, lookup) {
   }
   const path = decoded.replaceAll("\\", "/").split(/[#^]/, 1)[0];
   const relative = /^\.\.?\//.test(path);
-  if (!path.startsWith("/")) {
-    const sibling = posix.join(posix.dirname(source), path).toLowerCase();
-    if (Object.hasOwn(lookup.exact, sibling)) return lookup.exact[sibling];
-    if (relative) return null;
-  }
   const key = posix.normalize(path).replace(/^\//, "").toLowerCase();
-  if (Object.hasOwn(lookup.exact, key)) return lookup.exact[key];
+  const candidates = [];
+  if (!path.startsWith("/")) candidates.push(posix.join(posix.dirname(source), path).toLowerCase());
+  if (!relative) candidates.push(key);
+  for (const candidate of candidates) {
+    if (Object.hasOwn(lookup.paths, candidate) || Object.hasOwn(lookup.paths, candidate + ".md")) {
+      return lookup.exact[candidate];
+    }
+  }
+  for (const candidate of candidates) {
+    if (Object.hasOwn(lookup.exact, candidate)) return lookup.exact[candidate];
+  }
+  if (relative) return null;
   return path.startsWith("/") ? null : lookup.aliases[key] ?? null;
 }
 

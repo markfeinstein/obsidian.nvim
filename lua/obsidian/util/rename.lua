@@ -114,13 +114,13 @@ M.to_workspace_edit = function(file_edits)
   return #changes > 0 and { documentChanges = changes } or nil
 end
 
-local function collect_live_refs(out, path, document, targets)
+local function collect_live_refs(out, path, document, matches)
   for row, line in ipairs(document.lines) do
     for _, ref in ipairs(refs.extract(line, { row = row - 1, lexical = true })) do
       local origin = Range.new(row - 1, ref.range.start_col, row - 1, ref.range.start_col + 1)
       if
         (ref.kind == "wiki" or ref.kind == "markdown")
-        and targets[ref.target:lower():gsub("^%.?/", "")]
+        and matches(ref.target, path)
         and not document:intersects(origin, Document.INLINE_EXCLUSIONS)
         and not document:intersects(ref.range, Document.COMMENTS)
       then
@@ -145,42 +145,48 @@ M.collect_refs = function(bufnr, callback)
   ---@type obsidian.rename.CollectedRef[]
   local out = {}
   local own = M.path_key(vim.api.nvim_buf_get_name(bufnr))
-  collect_live_refs(out, own, BufferDocument.get(bufnr), { [""] = true })
-
   local dir = api.resolve_workspace_dir(note.path)
-  search.find_backlinks_async(note, function(matches)
-    -- A previous LSP edit may have shifted or removed the on-disk matches.
-    -- Use live coordinates in every modified note, without writing it first.
-    local dirty = {}
-    local targets = {}
-    for _, target in ipairs(note:get_reference_paths { urlencode = true }) do
-      targets[target:lower()] = true
-    end
-    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-      local path = vim.api.nvim_buf_get_name(buf)
-      if
-        vim.api.nvim_buf_is_loaded(buf)
-        and vim.bo[buf].modified
-        and require("obsidian.filetypes").kind(path) == "note"
-        and require("obsidian.util.fs").is_subpath(path, tostring(dir))
-      then
-        path = M.path_key(path)
-        dirty[path] = true
-        collect_live_refs(out, path, BufferDocument.get(buf), targets)
+  local fs = require "obsidian.util.fs"
+  local root = tostring(dir)
+  if not fs.is_real_subpath(own, root, { allow_missing = true }) then
+    return callback {}
+  end
+  collect_live_refs(out, own, BufferDocument.get(bufnr), function(target)
+    return target == ""
+  end)
+
+  require("obsidian.note.rename_links").matcher_async(own, dir, function(matches_target)
+    search.find_backlinks_async(note, function(matches)
+      -- A previous LSP edit may have shifted or removed the on-disk matches.
+      -- Use live coordinates in every modified note, without writing it first.
+      local dirty = {}
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        local path = vim.api.nvim_buf_get_name(buf)
+        if
+          vim.api.nvim_buf_is_loaded(buf)
+          and vim.bo[buf].modified
+          and require("obsidian.filetypes").kind(path) == "note"
+          and fs.is_subpath(path, root)
+          and fs.is_real_subpath(path, root, { allow_missing = true })
+        then
+          path = M.path_key(path)
+          dirty[path] = true
+          collect_live_refs(out, path, BufferDocument.get(buf), matches_target)
+        end
       end
-    end
-    for _, match in ipairs(matches) do
-      local path = M.path_key(match.path)
-      if not dirty[path] then
-        for _, ref in ipairs(refs.extract(match.text, { row = match.line - 1, lexical = true })) do
-          if ref.range.start_col + (ref.embed and 1 or 0) == match.start then
-            out[#out + 1] = { path = path, row = match.line - 1, ref = ref }
+      for _, match in ipairs(matches) do
+        local path = M.path_key(match.path)
+        if not dirty[path] and fs.is_real_subpath(path, root) then
+          for _, ref in ipairs(refs.extract(match.text, { row = match.line - 1, lexical = true })) do
+            if ref.range.start_col + (ref.embed and 1 or 0) == match.start and matches_target(ref.target, path) then
+              out[#out + 1] = { path = path, row = match.line - 1, ref = ref }
+            end
           end
         end
       end
-    end
-    callback(out)
-  end, { dir = dir })
+      callback(out)
+    end, { dir = dir })
+  end)
 end
 
 --- `(opts, callback)` of a rename: `opts` may be the callback itself. Returns nil when

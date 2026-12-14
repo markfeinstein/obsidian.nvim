@@ -24,6 +24,12 @@ local function without_markdown_extension(path)
   return path
 end
 
+---@class obsidian.index.LinkLookup
+---@field paths table<string, string[]>
+---@field note_paths table<string, string[]>
+---@field aliases table<string, string[]>
+
+---@return obsidian.index.LinkLookup
 function M.new()
   return { paths = {}, note_paths = {}, aliases = {} }
 end
@@ -48,8 +54,6 @@ local function target_candidates(target, source_rel)
   if target == "" or not M.internal(target) then
     return {}
   end
-  local ok, decoded = pcall(vim_uri.decode, target)
-  target = (ok and decoded or target):gsub("\\", "/"):gsub("[#%^].*$", "")
   local candidates = {}
   local function add(value, exact)
     value = vim.fs.normalize(value):gsub("\\", "/"):gsub("^%./", ""):gsub("^/", "")
@@ -68,11 +72,31 @@ local function target_candidates(target, source_rel)
 end
 
 function M.resolve(target, source_rel, lookup)
-  for _, candidate in ipairs(target_candidates(target, source_rel)) do
+  local ok, decoded = pcall(vim_uri.decode, target)
+  target = (ok and decoded or target):gsub("\\", "/"):gsub("[#%^].*$", "")
+  return M.resolve_decoded(target, source_rel, lookup)
+end
+
+function M.resolve_decoded(target, source_rel, lookup, prefer_md)
+  local candidates = target_candidates(target, source_rel)
+  -- Native navigation checks exact .md filenames before alternate extensions.
+  -- Keep mixed-extension ambiguity visible in Bases; for an actual rename,
+  -- target only the exact .md file navigation would open.
+  for _, candidate in ipairs(candidates) do
+    local key = candidate.path:lower()
+    local matches = lookup.paths[key]
+    if not matches and not filetypes.kind(key) and lookup.paths[key .. ".md"] then
+      matches = prefer_md and lookup.paths[key .. ".md"] or lookup.note_paths[key]
+    end
+    if matches then
+      return #matches == 1 and matches[1] or nil
+    end
+  end
+  for _, candidate in ipairs(candidates) do
     local key = candidate.path:lower()
     -- Never let a basename elsewhere make an exact path ambiguous. Explicit
     -- relative/root paths must also not fall back to a different vault file.
-    local matches = lookup.paths[key] or lookup.note_paths[key] or (not candidate.exact and lookup.aliases[key] or nil)
+    local matches = lookup.note_paths[key] or (not candidate.exact and lookup.aliases[key] or nil)
     if matches then
       return #matches == 1 and matches[1] or nil
     end

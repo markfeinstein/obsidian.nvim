@@ -1,4 +1,5 @@
 local filetypes = require "obsidian.filetypes"
+local links = require "obsidian.index.links"
 local fs = require "obsidian.fs"
 local fs_util = require "obsidian.util.fs"
 local Path = require "obsidian.path"
@@ -8,11 +9,10 @@ local vim_uri = require("obsidian.compat").uri
 
 local M = {}
 
----@alias obsidian.rename.NameIndex table<string, table<string, boolean>>
 ---@class obsidian.rename.LinkContext
 ---@field root string
----@field before obsidian.rename.NameIndex
----@field after obsidian.rename.NameIndex
+---@field before obsidian.index.LinkLookup
+---@field after obsidian.index.LinkLookup
 ---@field old table<string, string> Original paths keyed by destination.
 ---@field new table<string, string> Destination paths keyed by original.
 ---@field include_stems boolean
@@ -27,69 +27,29 @@ local M = {}
 
 -- Rename needs both the old and new namespace, including for didRenameFiles
 -- where the files have already moved. Never use fuzzy hits as rename targets.
----@param index obsidian.rename.NameIndex
----@param path string
-local function add(index, path)
-  local name = vim.fs.basename(path):lower()
-  index[name] = index[name] or {}
-  index[name][path] = true
-end
-
----@return string|false|nil
-local function lookup(index, target, exact)
-  local match
-  target = target:lower()
-  for path in pairs(index[vim.fs.basename(target)] or {}) do
-    if (exact and path:lower() == target) or (not exact and vim.endswith(path:lower(), "/" .. target)) then
-      if match then
-        return false -- ambiguous, do not fall back to another location
-      end
-      match = path
-    end
-  end
-  return match
-end
-
-local function candidate(index, target, exact)
-  local kind = filetypes.kind(target:lower())
-  if kind == "note" then
-    return lookup(index, target, exact)
-  elseif kind then
-    return nil
-  end
-  local markdown = lookup(index, target .. ".md", exact)
-  if markdown ~= nil then
-    return markdown
-  end
-  -- Bases are addressed only with an explicit extension.
-  local quarto = lookup(index, target .. ".qmd", exact)
-  local long = lookup(index, target .. ".markdown", exact)
-  if quarto ~= nil and long ~= nil then
-    return false
-  end
-  if quarto ~= nil then
-    return quarto
-  end
-  return long
+local function add(index, root, path)
+  links.add(index, path, assert(fs_util.relpath(tostring(root), path)))
 end
 
 local function resolve(index, root, source, target)
-  if target == "" or uri.is_uri(target) or vim.startswith(target, "//") then
+  if filetypes.is_attachment(target) then
     return
   end
-  if vim.startswith(target, "/") then
-    return candidate(index, vim.fs.normalize(vim.fs.joinpath(root, target:sub(2))), true)
-  end
-  local sibling = vim.fs.normalize(vim.fs.joinpath(vim.fs.dirname(source), target))
-  local path = candidate(index, sibling, true)
-  if path ~= nil or target:match "^%.%.?/" then
-    return path
-  end
-  path = candidate(index, vim.fs.normalize(vim.fs.joinpath(root, target)), true)
-  if path ~= nil then
-    return path
-  end
-  return candidate(index, target, false)
+  return links.resolve_decoded(target, assert(fs_util.relpath(root, source)), index, true)
+end
+
+-- Resolve every fragment reference from the file that contains it against
+-- the same set of names, even when the buffer is unlisted or modified.
+function M.matcher_async(path, root, callback)
+  local index = links.new()
+  add(index, root, path)
+  search.find_async(root, Path.new(path).stem, {}, function(candidate)
+    add(index, root, candidate)
+  end, function()
+    callback(function(target, source)
+      return resolve(index, tostring(root), source, vim_uri.decode(target):gsub("\\", "/")) == path
+    end)
+  end)
 end
 
 ---@param target string
@@ -97,10 +57,10 @@ end
 ---@param root obsidian.Path
 ---@param callback fun(path: string|false|nil)
 function M.resolve_async(target, source, root, callback)
-  local index = {}
+  local index = links.new()
   target = vim_uri.decode(target):gsub("\\", "/")
   search.find_async(root, vim.fs.basename(target), {}, function(path)
-    add(index, path)
+    add(index, root, path)
   end, function()
     callback(resolve(index, tostring(root), source, target))
   end)
@@ -127,7 +87,7 @@ local function replacement(ref, source, context)
   -- Short names can acquire a new sibling, root or suffix collision. Use an
   -- unambiguous path instead of silently retargeting the link.
   if resolve(context.after, context.root, new_source, result) ~= new then
-    local path = explicit and new or new:sub(1, -#name.suffix - 1)
+    local path = (explicit or name.suffix ~= ".md") and new or new:sub(1, -#name.suffix - 1)
     if target:match "^%.%.?/" then
       result = assert(fs_util.relpath(vim.fs.dirname(new_source), path))
       if not vim.startswith(result, "../") then
@@ -194,14 +154,21 @@ end
 ---@param include_stems boolean
 ---@param callback fun(matches: obsidian.rename.LinkMatch[]?, err: string?)
 function M.find_async(path_pairs, dir, include_stems, callback)
-  local context = { before = {}, after = {}, old = {}, new = {}, root = tostring(dir), include_stems = include_stems }
+  local context = {
+    before = links.new(),
+    after = links.new(),
+    old = {},
+    new = {},
+    root = tostring(dir),
+    include_stems = include_stems,
+  }
   local terms, names = {}, {}
   for _, pair in ipairs(path_pairs) do
     local old, new = pair.old_path, pair.new_path
     context.old[new] = old
     context.new[old] = new
-    add(context.before, old)
-    add(context.after, new)
+    add(context.before, dir, old)
+    add(context.after, dir, new)
     local path = Path.new(old)
     local term = path.suffix == ".base" and path.name or path.stem
     terms[term] = true
@@ -213,8 +180,8 @@ function M.find_async(path_pairs, dir, include_stems, callback)
   search.find_async(dir, nil, {}, function(path)
     local stem = vim.fs.basename(path):gsub("%.[^.]+$", "")
     if not context.old[path] and not context.new[path] and names[stem:lower()] then
-      add(context.before, path)
-      add(context.after, path)
+      add(context.before, dir, path)
+      add(context.after, dir, path)
     end
   end, function()
     local paths = {}

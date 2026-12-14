@@ -106,7 +106,33 @@ T["Obsidian rename disambiguates a new short name and preserves a unique extensi
   child.lua [[Obsidian.opts.frontmatter.enabled = false]]
   child.cmd "Obsidian rename Second"
   h.child_wait_for_path(child, root / "Nested/Second.qmd")
-  eq({ "[[Nested/Second]] [[Second.qmd|alias]] [[Second]]" }, h.read(root / "Link.md"))
+  eq({ "[[Nested/Second.qmd]] [[Second.qmd|alias]] [[Second]]" }, h.read(root / "Link.md"))
+  child.cmd("edit " .. tostring(root / "Link.md"))
+  eq(
+    tostring(root / "Nested/Second.qmd"),
+    child.lua_get [[require("obsidian.link").resolve_link_path("Nested/Second.qmd")]]
+  )
+end
+
+T["LSP rename follows definition to an exact Markdown path before an alternate extension"] = function()
+  local root = child.Obsidian.dir
+  open({ ["A.md"] = "root", ["Nested/A.qmd"] = "sibling", ["Nested/Link.md"] = "[[A]] [[A.qmd]]" }, "Nested/Link.md")
+  child.lua [[Obsidian.opts.frontmatter.enabled = false]]
+  eq(
+    tostring(root / "A.md"),
+    h.child_await(
+      child,
+      [[
+    require("obsidian.lsp.handlers.definition")({
+      textDocument = { uri = require("obsidian.compat").uri.from_buf(0) }, position = {line = 0, character = 2},
+    }, function(_, locations) done(require("obsidian.compat").uri.to_fname(locations[1].uri)) end)
+  ]]
+    )
+  )
+  eq(true, lsp_rename "Next")
+  eq({ "root" }, h.read(root / "Next.md"))
+  eq({ "sibling" }, h.read(root / "Nested/A.qmd"))
+  eq({ "[[Next]] [[A.qmd]]" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
 end
 
 T["LSP rename uses a sibling before a root Base and preserves the named view"] = function()

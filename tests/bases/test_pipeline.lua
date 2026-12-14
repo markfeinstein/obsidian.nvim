@@ -293,6 +293,23 @@ T["resolves same-spelling wiki properties and Markdown links to their sibling"] 
   eq("Nested/Target.md", row.formula_links["formula.jump"].targets[1].path)
 end
 
+T["indexed and computed links follow an exact Markdown path before alternate extensions"] = function()
+  vim.fn.mkdir(root .. "/Nested")
+  write("A.md", { "root" })
+  write("Nested/A.qmd", { "sibling" })
+  write("Nested/Source.md", { "[[A]] [[A.qmd]]" })
+  local result = evaluate {
+    [[filters: 'file.name == "Source"']],
+    "formulas:",
+    [[  resolved: 'link("A").asFile().path']],
+    [[  sibling: 'link("./A").asFile().path']],
+    "views: [{type: table, order: [formula.resolved, formula.sibling]}]",
+  }
+  eq({ "A.md", "Nested/A.qmd" }, result.rows[1].cells)
+  eq("A.md", result.rows[1].file.links[1].resolvedPath)
+  eq("Nested/A.qmd", result.rows[1].file.links[2].resolvedPath)
+end
+
 T["computed links use folded exact paths before aliases and never invent attachment stems"] = function()
   vim.fn.mkdir(root .. "/Nested")
   write("target.md", { "root" })

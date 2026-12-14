@@ -543,6 +543,52 @@ T["rename block id edits a modified buffer of another note"] = function()
   eq({ "[[A#^novo-id]]", "unsaved" }, h.read(files["B.md"]))
 end
 
+T["rename heading only updates live references to the actual target"] = function()
+  local root = child.Obsidian.dir
+  local files = h.mock_vault_contents(root, {
+    ["A.md"] = "# Old",
+    ["Nested/A.md"] = "# Old",
+    ["Nested/Clean.md"] = "[[A#Old]]",
+    ["Nested/Link.md"] = "body",
+  })
+  child.cmd("edit " .. files["Nested/Link.md"])
+  local buf = child.api.nvim_get_current_buf()
+  child.api.nvim_buf_set_lines(buf, 0, -1, false, { "[[./A#Old]] [[A#Old]] [[../A#Old]] [[/A#Old]]" })
+  child.cmd("edit " .. files["A.md"])
+  rename "New"
+  eq({ "[[./A#Old]] [[A#Old]] [[../A#New]] [[/A#New]]" }, child.api.nvim_buf_get_lines(buf, 0, -1, false))
+  local clean = child.fn.bufnr(files["Nested/Clean.md"])
+  if clean > 0 then
+    eq(false, child.api.nvim_get_option_value("modified", { buf = clean }))
+  end
+  eq({ "body" }, h.read(root / "Nested/Link.md"))
+end
+
+T["rename heading excludes modified symlinks outside the vault"] = function()
+  if vim.fn.has "win32" == 1 then
+    return
+  end
+  local root = child.Obsidian.dir
+  h.mock_vault_contents(root, { ["A.md"] = "# Old" })
+  local outside = vim.fn.tempname() .. ".md"
+  vim.fn.writefile({ "body" }, outside)
+  assert(vim.uv.fs_symlink(outside, tostring(root / "External.md")))
+  child.cmd("edit " .. tostring(root / "External.md"))
+  child.api.nvim_buf_set_lines(0, 0, -1, false, { "[[A#Old]]" })
+  child.cmd("edit " .. tostring(root / "A.md"))
+  local edits = h.child_await(
+    child,
+    [[
+    require("obsidian.lsp.handlers.rename")({newName = "New"}, function(_, edit)
+      done(edit.documentChanges)
+    end)
+  ]]
+  )
+  vim.fn.delete(outside)
+  eq(1, #edits)
+  eq(tostring(root / "A.md"), require("obsidian.compat").uri.to_fname(edits[1].textDocument.uri))
+end
+
 T["rename heading rewrites text and every reference style"] = function()
   local root = child.Obsidian.dir
   local files = h.mock_vault_contents(root, {
