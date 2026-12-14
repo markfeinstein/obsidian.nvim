@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Experimental nightly-first, local-first Bases workspaces through `:Obsidian bases [file.base[#View]]`, including linked and fenced Base discovery, local filter/formula evaluation, table/list/Kanban/cards rendering, guarded unsaved property edits, and optional explicit CLI comparison. The evaluator requires Node.js and `npm install --ignore-scripts` (or `npm ci --ignore-scripts` for clean installs) in the plugin directory. See [Bases](docs/Bases.md).
+- Raw `.base` buffers now offer YAML diagnostics and property/formula completion. Bases workspaces support custom table summaries, temporary property rules, column selection and resizing, and keyboard note previews.
 - Raise minimum supported neovim version to `0.12.2`.
 - `resolvers.note_preview` for customizing the preview/documentation lines of LSP completion items, resolved lazily per item via `completionItem/resolve`; the default rendering shows a `**title:**` line (frontmatter `title` or first H1) (#966).
 - Follow `obsidian://` Markdown links and autolinks inside Neovim through link navigation. Supports `open`, `new`, `daily`, `unique`, `search`, and `choose-vault`, including heading/block targets, section content insertion, and tab/split opening. File-modifying links require confirmation by default; URI targets stay inside configured workspaces. See [Navigation](docs/Navigation.md#obsidian-uri-links).
@@ -19,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bases validate whole frontmatter edits, fill declared blank scalar fields safely, preserve targeted edits on a default write and report malformed note YAML as partial results.
+- Bases use indexed link destinations for link predicates, allow navigation from formula links and reuse worker snapshots across views. Short-path embeds and command completion share a vault-scoped filename index.
+- Fenced Bases stay pinned when lines move above them. Inline overflow counts exclude hidden groups, and standalone auto-open follows the target vault.
 - Bases scalar edits reject non-finite numbers and verify serialized values before mutation, preventing numeric overflow or precision loss from silently changing note properties.
 - Bases datetime edits accept UTC/offset timestamps and fractional seconds without losing timezone or precision, and reject malformed time components.
 - Bases refresh after note, definition, or property-type buffer edits are discarded by unloading, deleting, wiping, or reloading the source buffer.

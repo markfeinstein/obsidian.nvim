@@ -5,6 +5,10 @@ tags:
   - lsp
 ---
 
+## Base definitions
+
+In a raw `.base` YAML buffer, press `<C-x><C-o>` to complete file fields, formulas and note properties. If `omnifunc` is already configured, Bases uses `<C-x><C-u>` when `completefunc` is free. See [[Bases#Editing a Base]] for details.
+
 ## Plugin Completion
 
 This plugin provides plugin-agnostic completion via in-process LSP, you only need to make sure you are triggering LSP completions in markdown buffers.

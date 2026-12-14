@@ -44,7 +44,7 @@ vim.api.nvim_create_autocmd("CmdlineChanged", {
 
 ## Bases workspace
 
-`:Obsidian bases [file.base[#View]]` opens an experimental local Bases workspace. With no argument, the command opens the linked or fenced Base under the cursor when available. Complete a file path and then type `#` to complete a named view. Inside the workspace, press `?` for actions or `v` to switch views. Use `:Obsidian bases --raw` for the source definition.
+`:Obsidian bases [file.base[#View]]` opens an experimental local Bases workspace. With no argument, the command opens the linked or fenced Base under the cursor when available. Complete a file path and then type `#` to complete a named view. Inside the workspace, press `?` for actions, `v` to switch views, `f` to build a filter, `c` to choose columns or `p` to preview a note. Use `:Obsidian bases --raw` to edit the source definition with diagnostics and completion.
 
 `:Obsidian bases-inline` accepts `enable`, `disable`, `toggle` and `refresh` for the current note. On an embed, use `focus`, `collapse`, `expand` or `reset` to control its panel.
 

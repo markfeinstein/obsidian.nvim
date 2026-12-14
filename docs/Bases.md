@@ -35,7 +35,7 @@ Use command-line completion to find eligible files in the vault. Type `#` after 
 :Obsidian bases Projects.base#In\ progress
 ```
 
-With the cursor on `![[Projects.base]]`, `![[Projects.base#Active]]`, or inside a fenced `base` block, `:Obsidian bases` opens that definition. Base embeds do not add a separate action hint to the note.
+With the cursor on `![[Projects.base]]`, `![[Projects.base#Active]]`, or inside a fenced `base` block, `:Obsidian bases` opens that definition. The workspace tracks the original fence as you insert or delete lines above it. Removing that fence clears its results, even if a different Base takes its place.
 
 Automatic inline results and standalone `.base` rendering are opt-in:
 
@@ -67,18 +67,30 @@ Use `:Obsidian bases-inline toggle`, `:Obsidian bases-inline refresh`, `:Obsidia
 
 Inside a panel, `za` collapses one embed to its heading or restores its previous display. `zA` switches between all returned rows and the configured row bound, opening a collapsed embed. From the source embed, use `:Obsidian bases-inline collapse`, `expand`, or `reset` for heading-only, all rows, or bounded rows. Expansion still respects the saved query limit, width, and diagnostic bounds.
 
-When standalone auto-open is enabled, opening an eligible `.base` file inside a configured vault replaces the current window with its rendered workspace. Use `:Obsidian bases --raw` to return to the source definition. That buffer remains in raw-edit mode for subsequent reads, avoiding automatic-render recursion; `:Obsidian bases` still renders it explicitly.
+Standalone auto-open uses the **target vault's** settings, even if another vault is active. When enabled, opening an eligible `.base` file replaces the current window with its rendered workspace. Use `:Obsidian bases --raw` to return to the source definition. That buffer remains in raw-edit mode for subsequent reads, avoiding automatic-render recursion; `:Obsidian bases` still renders it explicitly.
 
-Linked targets prefer an exact file beside the containing note, then an exact vault-root path. Otherwise, shortest-path targets such as `![[Projects.base]]` or `![[Bases/Projects.base#Active]]` resolve only when a unique eligible vault file matches. The bounded fallback excludes internal, ignored, and outside-real-vault files; ambiguous targets require a more specific vault-relative path. Absolute and explicitly relative targets never fall back to a different file elsewhere.
+Linked targets prefer an exact file beside the containing note, then an exact vault-root path. Otherwise, shortest-path targets such as `![[Projects.base]]` or `![[Bases/Projects.base#Active]]` resolve only when a unique eligible vault file matches. The bounded fallback excludes internal, ignored, and outside-real-vault files; ambiguous targets require a more specific vault-relative path. Absolute and explicitly relative targets never fall back to a different file elsewhere. Short-path lookup and command completion share a filename index scoped to the vault and its ignore rules. If a filesystem event was missed, use `:Obsidian bases-inline refresh` in the containing note.
+
+## Editing a Base
+
+Open a raw `.base` file or use `:Obsidian bases --raw` from its workspace. Unclaimed buffers get YAML highlighting. In YAML buffers, Neovim diagnostics check the unsaved definition after a short pause. They cover YAML, view structure, sort and grouping options, and the syntax of filters, formulas and custom summaries across views. These checks do not run the query. Without Node.js or the evaluator package, schema checks still work and a warning explains why expression checks were skipped. Expression checks have a three-second deadline and accept up to 256 expressions and 128 KiB of input.
+
+In Insert mode, press `<C-x><C-o>` to complete note properties, `file.` fields or `formula.` names in expressions and property lists. For example, type `formula.` in a view's `order` list to see formulas from the current buffer. If another plugin owns `omnifunc`, use `<C-x><C-u>` instead. Existing completion functions are never replaced. Entering Insert mode starts the vault property scan asynchronously; try completion again if the index is still warming up.
+
+## Using a workspace
 
 Table and list workspaces start on the first result and keep each row on one screen line. Scroll horizontally to see wide columns. When results reorder, the cursor follows the selected file if it is still present. Workspace result rows are ordinary selectable buffer lines with `cursorline` enabled. The workspace attaches `obsidian-ls`, so `vim.lsp.buf.definition()` and any LSP definition mapping resolve the note or file represented by the row. This also works for the card under the cursor in Kanban and cards views.
 
 Workspace actions:
 
-- `<CR>` or a double-click opens a row or toggles a group heading. On a table cell containing a wiki or Markdown link, it opens the linked vault file instead. Lists with multiple links offer a picker. Missing, ambiguous, external, and out-of-vault targets are not followed. Use LSP definition to open the row itself.
-- `v` picks a view in the same definition, keeping the original containing note pinned. Switching views clears temporary sorting, filtering and collapsed groups. If the selected view was renamed or removed, press `v` to choose a remaining view.
+- `<CR>` or a double-click opens a row or toggles a group heading. On a table cell containing a wiki or Markdown link, it opens the linked vault file instead. A formula such as `link("B", "Bee")` displays **Bee** and opens the resolved note **B**. Lists with multiple links offer a picker. Missing, ambiguous, external, and out-of-vault targets are not followed. Use LSP definition to open the row itself.
+- `v` picks a view in the same definition, keeping the original containing note pinned. Switching views clears temporary sorts, filters, column choices, widths and collapsed groups. If the selected view was renamed or removed, press `v` to choose a remaining view.
 - `s` sorts by a displayed property, ascending or descending. Choose **Saved order** to restore the definition's sort.
-- `/` filters by case-insensitive literal text in paths or displayed values. Submit an empty prompt to clear it. Temporary controls apply before the saved limit, persist across refreshes, and never rewrite the Base. Clear them before comparing with the CLI.
+- `/` filters by case-insensitive literal text in paths or displayed values. Submit an empty prompt to clear it.
+- `f` adds a property rule, including on a hidden property or formula. Choose equality, containment, empty/filled or a numeric comparison. Text comparisons ignore case and treat input literally. Press `f` again to add a rule, switch between matching **all** or **any**, remove one rule or clear the set.
+- `c` shows or hides one table column. Newly shown columns appear on the right. Keep at least one visible, or choose **Reset columns and widths** to return to the saved layout.
+- `+` and `-` widen or narrow the selected table column by four screen cells. A count multiplies the step. `=` restores its automatic width.
+- `p` toggles a floating preview of the selected note. It follows the cursor without moving focus, prefers unsaved text and looks for the body in the first 128 lines. Moving off a note, refreshing or leaving the workspace closes it.
 - `n` starts an unsaved note from a supported view. Enter a new vault-relative path in an existing folder, for example `Tasks/Write proposal`. See [Creating notes and moving cards](#creating-notes-and-moving-cards).
 - `e` edits or adds the top-level note property under a table cell. Scalar, link/date-shaped string, and scalar-list cells use type-aware prompts. Only parsed `md`, `markdown`, and `qmd` note rows inside the originating vault are editable; attachments, `.base` definitions, and other files remain read-only. List-layout rows remain navigation-only.
 - `t` changes the note property under the selected table cell in an unsaved, conflict-checked `.obsidian/types.json` buffer.
@@ -93,6 +105,8 @@ Workspace actions:
 - `q` closes the workspace buffer.
 - `?` displays the available actions.
 
+Temporary controls survive a refresh and never rewrite the Base. The property rules and text search narrow the saved filters. Sorting and filtering run before the saved limit. Clear temporary sorts, filters and column choices before comparing with the CLI.
+
 ## Creating notes and moving cards
 
 Place the cursor on a grouped row, card, group heading or empty Kanban column before pressing `n` to seed its editable group value. The new note also uses simple scalar equalities such as `kind == "task"` or `note.done == false` in global and view filters, including structured `and` branches. It does not infer defaults from `or`, `not`, functions, formulas or complex expressions, so the note may need further edits to match the view. No unrelated properties are copied. Conflicting defaults, unsafe values, existing files and existing buffers are refused.
@@ -100,6 +114,8 @@ Place the cursor on a grouped row, card, group heading or empty Kanban column be
 A Kanban move uses the destination's typed scalar, not its displayed label. The picker includes empty columns declared by `groupOrder`, but not null targets, reserved properties (`id`, `aliases`, `tags`), computed groups or incompatible types. Moves use the same source and type revision checks as table edits.
 
 **Nothing is saved automatically.** Review the modified buffer and write it explicitly. Neither action changes column order or edits the Base.
+
+For an existing note, `e` and `m` validate the full proposed YAML before changing the buffer. Under the default frontmatter policy, `:write` preserves that exact patch, including neighboring keys and trailing comments, instead of regenerating the frontmatter. An intervening edit or a custom frontmatter policy restores ordinary write behavior. Pre- and post-write callbacks still run.
 
 ## Dates and summaries
 
@@ -123,21 +139,38 @@ views:
 - Numbers: `Sum`, `Average`, `Min`, `Max`, `Median`, `Range` and `Stddev` (population).
 - Dates: `Earliest`, `Latest` and `Range` (seconds).
 
-One footer summarizes typed results after filtering, sorting and limiting. It excludes groups hidden by `groupOrder` but includes collapsed rows and rows beyond the inline display bound. It is not a note and cannot be opened or edited. Custom summary expressions are not supported.
+One footer summarizes typed results after filtering, sorting and limiting. It excludes groups hidden by `groupOrder` but includes collapsed rows and rows beyond the inline display bound. It is not a note and cannot be opened or edited. To define a custom footer, name the expression in the **top-level** `summaries` mapping and select it for a column in the **view's** `summaries` mapping. The variable `values` contains the column's values in result order, with missing entries represented as null.
+
+```yaml
+summaries:
+  AverageHours: values.mean().round(2)
+  Completed: values.filter(value == true).length
+views:
+  - type: table
+    order: [file.name, hours, done]
+    summaries:
+      file.name: Filled
+      hours: AverageHours
+      done: Completed
+```
+
+If a selected expression fails, the result is partial. The other footer cells and matching rows stay visible.
 
 ## Architecture and reuse points
 
 The implementation is modular under `lua/obsidian/bases/`:
 
 - `definition.lua` parses `.base` YAML with the existing `obsidian.yaml` parser and selects a named view.
+- `editor.lua`, `validation.lua` and `completion.lua` provide raw-buffer diagnostics and completion separately from rendering.
+- `paths.lua` shares scoped filename lookups between embeds and command-line completion.
 - `index/files.lua` owns a lazy, process-local vault index covering arbitrary file extensions. It incrementally consumes the shared watched-file feed and excludes vault internals and configured ignore paths.
 - `source.lua` converts shared all-files rows into evaluator contexts, overlays loaded modified Markdown buffers without writing them, and builds incoming-link metadata only for definitions that reference `file.backlinks`.
 - `properties/types.lua` reads and validates vault-scoped `.obsidian/types.json`, caches it by revision, observes loaded-buffer changes, and invalidates from the shared watched-file feed.
 - `properties/types_edit.lua` locates exact JSON member ranges and applies expected-type and revision-checked type changes without regenerating unknown metadata or writing the file.
 - `cache/note.lua` exposes its existing row builder for in-memory source lines and an opt-in complete-property mode, so the all-files index does not introduce a competing frontmatter/tag/link parser or alter the compact persistent-cache schema.
 - `worker.lua` owns one persistent, process-wide JSONL Node worker with cancellable requests, ten-second deadlines, and restart-on-timeout recovery. Individual query refreshes are versioned separately from worker lifetime.
-- `evaluation.lua` shares equivalent in-flight requests with independent cancellation. Only the note and file context for each row cross the worker boundary.
-- `controls.lua`, `links.lua`, `create.lua` and `summary.lua` implement temporary view controls, link navigation, new-note defaults and table footers.
+- `evaluation.lua` shares equivalent in-flight requests with independent cancellation. The worker keeps one normalized vault snapshot. Repeated requests reference it by ID until the source rows, property types, backlink requirements or worker change. Each request still evaluates its own filters, formulas and pinned context.
+- `controls.lua` and `rules.lua` manage temporary view choices. `preview.lua`, `links.lua`, `create.lua` and `summary.lua` provide note previews, link navigation, new-note defaults and table footers.
 - `query.lua` produces the shared typed result model used by the workspace, including scalar groups and manual group order, and rejects late refresh results.
 - `edit.lua` applies expected-value and revision-checked patches to exact YAML scalar ranges, edits scalar lists in flow or block form, and inserts missing scalars without regenerating frontmatter.
 - `layout.lua` builds table, list, Kanban, and cards text and geometry without owning buffers, queries, or image resources. It preserves source rows for navigation and editing.
@@ -196,7 +229,7 @@ Images are never probed or displayed automatically. Pressing `i` probes and togg
 
 Both image modes support only local PNG data through the experimental Kitty-protocol API. Stable builds without `vim.ui.img`, external URLs, colors, non-PNG formats, missing or ambiguous files, unsupported terminals, unavailable APIs, and cards outside the visible viewport remain text fallback with explicit messages. Images are removed on refresh, navigation, disable, or close. Experimental presentation is never required for query, navigation, editing, or comparison state.
 
-Existing scalar edits replace only the parser-reported scalar lexeme. Scalar replacements must round-trip through the YAML parser with the intended value and type; numeric overflow, non-finite numbers, and values that lose precision during serialization are refused before mutation. Flow-list edits replace only the list value and retain a trailing property-line comment. Block-list edits replace the item lines while preserving the property key and unrelated frontmatter; comments inside the replaced item range are not retained. Missing properties are inserted immediately before a valid frontmatter closer, and notes without frontmatter receive a minimal frontmatter block at the beginning. An edit is refused when the query's expected value or source revision is stale. File properties, formula values, nested lists/objects, object properties, emptying block-style lists, existing null transitions, multiline scalars/items, invalid, unclosed, non-mapping, or flow-root frontmatter, unsafe property names, and BOM-prefixed frontmatter creation remain read-only. Missing `id`, `aliases`, and `tags` still require dedicated insertion behavior. Edits are never auto-saved and do not claim multi-file atomicity or rollback.
+Existing scalar edits replace only the parser-reported scalar lexeme. An existing null, including a blank `status:` field, can be filled when a recognized declared type supplies a compatible scalar editor. This also allows moving a card out of a null group. Scalar replacements must round-trip through the YAML parser with the intended value and type; numeric overflow, non-finite numbers, and values that lose precision during serialization are refused before mutation. Flow-list edits replace only the list value and retain a trailing property-line comment. Block-list edits replace the item lines while preserving the property key and unrelated frontmatter; comments inside the replaced item range are not retained. Missing properties are inserted immediately before a valid frontmatter closer, and notes without frontmatter receive a minimal frontmatter block at the beginning. An edit is refused when the query's expected value or source revision is stale. File properties, formula values, nested lists/objects, object properties, emptying block-style lists, untyped null transitions, multiline scalars/items, invalid, unclosed, non-mapping, or flow-root frontmatter, unsafe property names, and BOM-prefixed frontmatter creation remain read-only. Missing `id`, `aliases`, and `tags` still require dedicated insertion behavior. Edits are never auto-saved and do not claim multi-file atomicity or rollback.
 
 CRLF note lines are normalized before shared parsing, so frontmatter, links, embeds, and backlinks retain their ordinary semantics. Guarded `.obsidian/types.json` edits remove line-terminal carriage returns before placing text in a `dos` buffer, allowing an explicit write to preserve CRLF without producing doubled carriage returns. General cross-platform CRLF note-edit coverage remains narrower than the index and type-metadata regression coverage.
 
@@ -221,7 +254,8 @@ CLI comparison is optional and separate from local evaluation. It requires the o
 The workspace explicitly displays backend, freshness, status, completeness, and diagnostics.
 
 - A missing Node runtime or package leaves the workspace open in `backend_unavailable` state.
-- Invalid YAML leaves it open in `invalid` state.
+- Invalid Base YAML leaves it open in `invalid` state.
+- Invalid, unclosed or non-mapping **note** frontmatter makes the result partial. Diagnostics name up to five affected paths and count the rest. File-only matches remain available without treating malformed properties as reliable.
 - Unsupported or failed evaluation is `unsupported`, not an empty result. The pinned evaluator is guarded at each evaluated expression node so boolean operators, conditionals, and list predicates cannot hide runtime errors; short-circuited branches are not evaluated.
 - A valid zero-row query remains a current result and is distinct from unsupported evaluation.
 - A temporary parse error in the same definition keeps the last verified result visible as stale. Stale rows cannot be edited. Removing or retargeting an embed clears the old rows. A matching file event retries a missing linked Base.
@@ -244,7 +278,7 @@ Focused mini.test coverage in a prepared development checkout includes:
 - Minimal scalar source-range patches and insertions, flow/block scalar-list updates, note-only and originating-vault enforcement, declared-type revision checks, metadata invalidation, evaluator type propagation, frontmatter creation, stale-prompt rejection, expected-value checks, and no automatic disk writes.
 - Exact JSON declared-type replacement/insertion, unknown-member preservation, missing-file buffers, expected-type conflicts, stale metadata revisions, workspace type selection, and unchanged on-disk metadata.
 - Late-result rejection, independent cancellation, hidden-view recovery, early focus, per-embed collapse and expansion, stale rows and missing-target recovery.
-- Named-view completion and switching, temporary sort and filter, timestamps, table summaries, property links, guarded Kanban moves and unsaved note creation.
+- Raw Base diagnostics and completion, named-view switching, temporary filter rules, column visibility and resizing, live note previews, timestamps, built-in and custom summaries, formula links, guarded Kanban moves and unsaved note creation.
 - Scalar grouping, list rendering, Kanban navigation, width-aware cards grids, selected-card preservation across reflow, dynamic navigation stride, image resolution, capability probing, explicit PNG previews, viewport bounds, twelve-image limits, resize/reposition updates, stale-generation rejection, cleanup, and text fallback states.
 - Official CLI command construction, JSON path extraction, match/difference summaries, explicit confirmation, saved-revision and overlay comparability checks, stale comparison cleanup, and unavailable/error states.
 - Simulated stable-Neovim capability paths with `vim.ui.img` and `vim.async` absent, guarded `vim.system` setup failures, and cards text fallback.

@@ -49,9 +49,10 @@ etc.
 
 📷 Images: Paste images into notes.
 
-🗃️ Bases (experimental): Open local, native Neovim workspaces for `.base`
-definitions without launching the Obsidian desktop app. See Bases {36} for the
-supported vertical slice and required evaluator setup.
+🗃️ Bases (experimental): Edit `.base` files with diagnostics and completion.
+Explore results in inline panels or native Neovim workspaces with temporary
+filters, adjustable columns and note previews. See Bases {36} for evaluator
+setup and limitations.
 
 📈 Status: See note status in footer like obsidian app.
 

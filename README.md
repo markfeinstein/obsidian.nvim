@@ -61,7 +61,7 @@ Vault-wide block candidates are indexed in memory on first use and updated per n
 
 📎 **Embeds:** Render Markdown notes, headings, and blocks inline, with paged whole-note previews. See [Embeds](https://obsidian-nvim.github.io/obsidian.nvim/Embeds).
 
-🗃️ **Bases (experimental):** Evaluate `.base` definitions locally in focusable inline panels or native Neovim workspaces without launching the Obsidian desktop app. See [Bases](https://obsidian-nvim.github.io/obsidian.nvim/Bases) for the supported vertical slice and required evaluator setup.
+🗃️ **Bases (experimental):** Edit `.base` files with diagnostics and completion. Explore results in inline panels or native Neovim workspaces with temporary filters, adjustable columns and note previews. See [Bases](https://obsidian-nvim.github.io/obsidian.nvim/Bases) for evaluator setup and limitations.
 
 📈 **Status:** See note status in footer like obsidian app.
 
