@@ -586,6 +586,19 @@ local function validate_insert_line(property, value, replacement)
   return line, nil
 end
 
+---Build a new note's frontmatter with the same round-trip checks as insertion.
+---@param property string
+---@param value string|number|boolean
+---@param declared_type string?
+---@return string?, string?
+function M.initial_property(property, value, declared_type)
+  local encoded = encode_scalar(value)
+  if not encoded or (declared_type and not M.group_input(value, nil, declared_type)) then
+    return nil, ("cannot safely set %q to the requested type"):format(property)
+  end
+  return validate_insert_line(property, value, encoded)
+end
+
 ---@param document obsidian.parse.Document
 ---@return boolean, string|nil
 local function validate_frontmatter(document)

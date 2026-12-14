@@ -317,4 +317,94 @@ T["does not move a card after the prompt's source revision changes"] = function(
   eq("status: replaced", vim.fn.readfile(paths["One.md"])[2])
 end
 
+local function new_note(path)
+  child.lua([[local path = ...; vim.ui.input = function(_, cb) cb(path) end]], { path })
+  child.type_keys "n"
+end
+
+T["does not treat literals as property names in a constant filter"] = function()
+  open {
+    ["Tasks.base"] = [[filters:
+  and:
+    - "true == true"
+    - "false == false"
+    - "null == null"
+views:
+  - type: table]],
+  }
+  new_note "Blank"
+  eq({ "# Blank" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
+end
+
+T["accepts an explicitly qualified property with a reserved expression name"] = function()
+  open {
+    ["Tasks.base"] = [[filters: 'note.file == "draft"'
+views:
+  - type: table]],
+  }
+  new_note "Draft"
+  eq({ "---", "file: draft", "---", "", "# Draft" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
+end
+
+T["starts an unsaved note in an empty Kanban column"] = function()
+  local paths = open(board)
+  child.lua [[
+    local column = require("obsidian.bases.workspace").get(0).board_columns[2]
+    vim.api.nvim_win_set_cursor(0, { column.line, column.col })
+  ]]
+  new_note "Second task"
+  local path = vim.fs.joinpath(vim.fs.dirname(paths["Tasks.base"]), "Second task.md")
+  eq(path, child.api.nvim_buf_get_name(0))
+  eq({ "---", "status: closed", "---", "", "# Second task" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
+  eq(true, child.lua_get "vim.bo.modified")
+  eq(0, vim.fn.filereadable(path))
+end
+
+T["seeds only unconditional scalar defaults from the saved filters and group"] = function()
+  local paths = open {
+    ["Tasks.base"] = [[filters:
+  and:
+    - 'file.ext == "md"'
+    - 'kind == "task"'
+    - or:
+        - 'person == "A"'
+        - 'person == "B"'
+views:
+  - type: table
+    filters: 'note.done == false'
+    groupBy: {property: priority}
+    order: [file.name]
+]],
+    ["Tasks/One.md"] = "---\nkind: task\ndone: false\npriority: 3\nperson: A\n---",
+  }
+  new_note "Tasks/Two.md"
+  local path = vim.fs.joinpath(vim.fs.dirname(paths["Tasks/One.md"]), "Two.md")
+  eq(path, child.api.nvim_buf_get_name(0))
+  eq(
+    { "---", "done: false", "kind: task", "priority: 3", "---", "", "# Two" },
+    child.api.nvim_buf_get_lines(0, 0, -1, false)
+  )
+  eq(0, vim.fn.filereadable(path))
+end
+
+T["refuses paths outside the vault, existing files or buffers and stale prompts"] = function()
+  local paths = open(tasks)
+  local win = child.api.nvim_get_current_buf()
+  local unsaved = vim.fs.joinpath(vim.fs.dirname(paths["One.md"]), "Draft.md")
+  local draft = child.fn.bufadd(unsaved)
+  child.fn.bufload(draft)
+  child.api.nvim_buf_set_lines(draft, 0, -1, false, { "existing" })
+  for _, input in ipairs { "../Other", "/tmp/Other", ".obsidian/Test", "One.md", "Draft", "missing/Note" } do
+    new_note(input)
+    eq(win, child.api.nvim_get_current_buf())
+  end
+  child.lua [[vim.ui.input = function(_, cb) finish_new = cb end]]
+  child.type_keys "n"
+  vim.fn.writefile({ "views: []" }, paths["Tasks.base"])
+  child.lua [[finish_new("Too late")]]
+  eq(win, child.api.nvim_get_current_buf())
+  eq({ "existing" }, child.api.nvim_buf_get_lines(draft, 0, -1, false))
+  eq("status: open", vim.fn.readfile(paths["One.md"])[2])
+end
+
 return T

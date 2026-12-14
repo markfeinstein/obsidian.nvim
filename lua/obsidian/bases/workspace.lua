@@ -1073,6 +1073,33 @@ local function edit_property_type(state)
   end)
 end
 
+local function current_group(state)
+  local result = state.result
+  if not result.grouping then
+    return
+  end
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  local card = active_card_under_cursor(state)
+  local row = card and card.row or state.line_rows[line]
+  if row then
+    return query.value_at(row, result.grouping.property)
+  end
+  if state.board_mode then
+    local col = vim.fn.virtcol "."
+    for _, column in ipairs(state.board_columns) do
+      if column.line == line and col >= column.vstart and col <= column.vfinish then
+        return result.groups[column.group_index].value
+      end
+    end
+  elseif state.line_groups[line] then
+    for _, group in ipairs(result.groups) do
+      if state.line_groups[line] == group.key then
+        return group.value
+      end
+    end
+  end
+end
+
 local function move_to_group(state)
   local card = board_card_under_cursor(state)
   local result, definition = state.result, state.definition
@@ -1320,6 +1347,9 @@ local function install_actions(state)
   vim.keymap.set("n", "e", function()
     edit_cell(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: edit property" }))
+  vim.keymap.set("n", "n", function()
+    require("obsidian.bases.create").prompt(state, current_group(state), open_path)
+  end, vim.tbl_extend("force", opts, { desc = "Bases: create an unsaved note" }))
   vim.keymap.set("n", "m", function()
     move_to_group(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: move Kanban card" }))
@@ -1361,7 +1391,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, v view, s sort, / filter, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, s sort, / filter, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))
