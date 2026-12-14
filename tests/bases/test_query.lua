@@ -734,7 +734,7 @@ T["passes active properties including invisible formula dependencies to the work
   worker.evaluate = function(params, cb)
     local properties = vim.deepcopy(params.view_properties)
     table.sort(properties)
-    eq({ "formula.cover", "formula.group", "formula.name", "formula.rank", "formula.total" }, properties)
+    eq({ "formula.cover", "formula.group", "formula.name", "formula.rank" }, properties)
     cb { state = "current", matches = {} }
   end
   query

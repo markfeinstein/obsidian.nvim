@@ -97,7 +97,7 @@ function compileFilterPredicate(filter, path, diagnostics) {
   return operator === "not" ? (context) => !all(context) : all;
 }
 
-function compileFormulas(sources, viewProperties) {
+function compileFormulas(sources, viewProperties, viewOnly) {
   if (!Array.isArray(viewProperties)) return compileFormulaSet(sources);
 
   // The package reports syntax and cycle diagnostics for the whole set. In a
@@ -120,7 +120,12 @@ function compileFormulas(sources, viewProperties) {
       diagnostics.push({ ...diagnostic, message });
     }
   }
-  return { formulas, evaluationOrder: Object.keys(formulas), errors, required, diagnostics };
+  // Filters and dependencies resolve on demand through evalFormula. Only
+  // materialize the extra model values when a caller needs them.
+  const evaluationOrder = Object.keys(formulas).filter(
+    (name) => !viewOnly || required.has(`formula.${name}`),
+  );
+  return { formulas, evaluationOrder, errors, required, diagnostics };
 }
 
 function evaluateFormulas(formulaSet, context) {
@@ -270,7 +275,7 @@ function evaluate(params) {
     };
   }
 
-  const formulaSet = compileFormulas(params.formulas ?? {}, params.view_properties);
+  const formulaSet = compileFormulas(params.formulas ?? {}, params.view_properties, params.view_only);
   diagnostics.push(...formulaSet.diagnostics.map(serializeDiagnostic));
   if (formulaSet.diagnostics.length > 0) {
     return {

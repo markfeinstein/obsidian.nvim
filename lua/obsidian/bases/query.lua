@@ -97,7 +97,7 @@ local function compare_values(left, right)
   end
 end
 
-local function sort_properties(definition, sort)
+local function sort_properties(view, sort, result_columns)
   local properties = {}
   if type(sort) == "table" and vim.islist(sort) then
     for _, spec in ipairs(sort) do
@@ -108,9 +108,11 @@ local function sort_properties(definition, sort)
   end
   -- Ask the evaluator for date instants even when the summary column
   -- is not used to sort the view.
-  if type(definition.view.summaries) == "table" then
-    for property in pairs(definition.view.summaries) do
-      if type(property) == "string" and not vim.tbl_contains(properties, property) then
+  local summaries = summary.for_view(view)
+  if summaries then
+    for _, column in ipairs(result_columns) do
+      local property = column.property
+      if summaries[property] and not vim.tbl_contains(properties, property) then
         properties[#properties + 1] = property
       end
     end
@@ -135,11 +137,8 @@ local function view_properties(view, result_columns, sort)
   if type(view.groupBy) == "table" then
     include(view.groupBy.property)
   end
-  include(view.image)
-  if type(view.summaries) == "table" then
-    for property in pairs(view.summaries) do
-      include(property)
-    end
+  if view.type == "cards" then
+    include(view.image)
   end
   local names = vim.tbl_keys(properties)
   table.sort(names)
@@ -462,7 +461,7 @@ function Query:refresh()
     local request = {}
     self.request = request
     local order = self.context.sort or self.definition.view.sort
-    local sort = sort_properties(self.definition, order)
+    local sort = sort_properties(self.definition.view, order, result_columns)
     request.cancel = evaluation.evaluate(rows, model.identity(self.definition, self.context, backend), {
       global_filter = self.definition.filters,
       view_filter = self.definition.view.filters,
@@ -471,6 +470,7 @@ function Query:refresh()
       property_types = types_snapshot.evaluator_types,
       sort_properties = sort,
       view_properties = view_properties(self.definition.view, result_columns, sort),
+      view_only = self.context.view_only,
     }, function(evaluated, err)
       if self.serial ~= serial or self.request ~= request then
         return

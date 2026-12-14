@@ -679,6 +679,7 @@ local function refresh_item(state, item)
     revision = item.spec.context_path and context_revision(item.spec.context_path) or 0,
     vault = item.spec.scope.vault,
     date_format = item.spec.scope.date_format,
+    view_only = true,
     config_dir = item.spec.scope.config_dir,
     ignore_filters = vim.deepcopy(item.spec.scope.ignore_filters),
   }

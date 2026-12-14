@@ -568,6 +568,7 @@ local function refresh(state, rescan)
     table.concat({ definition.identity, definition.revision, definition.view_name, definition.view_index }, "\0")
   local context = {
     date_format = state.scope.date_format,
+    view_only = true,
     search = state.search,
     sort = state.sort,
     path = state.spec.context_path,

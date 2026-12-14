@@ -429,4 +429,41 @@ views:
   )
 end
 
+T["ignores a hidden summary formula until the column is displayed"] = function()
+  local paths = open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+formulas:
+  broken: 'nonexistentFunction()'
+views:
+  - type: table
+    order: [file.name]
+    summaries: {formula.broken: Filled}
+]],
+    ["One.md"] = "# Task",
+  }
+  eq("One", child.lua_get [=[require("obsidian.bases.workspace").get(0).result.rows[1].cells[1]]=])
+  local lines = vim.fn.readfile(paths["Tasks.base"])
+  lines[6] = "    order: [file.name, formula.broken]"
+  vim.fn.writefile(lines, paths["Tasks.base"])
+  child.type_keys "r"
+  h.child_wait(child, [[return require("obsidian.bases.workspace").get(0).result.status == "unsupported"]])
+end
+
+T["evaluates only active formulas and their dependencies in the workspace"] = function()
+  open {
+    ["Tasks.base"] = [[filters: 'formula.active'
+formulas:
+  active: 'file.ext == "md"'
+  doubled: 'amount * 2'
+  total: 'formula.doubled + 1'
+  unrelated: 'file.name'
+views:
+  - type: table
+    order: [formula.total]
+]],
+    ["One.md"] = "---\namount: 4\n---",
+  }
+  eq({ total = 9 }, child.lua_get [[require("obsidian.bases.workspace").get(0).result.rows[1].formulas]])
+end
+
 return T

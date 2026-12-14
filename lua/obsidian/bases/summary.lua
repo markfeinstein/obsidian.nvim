@@ -96,11 +96,18 @@ local function aggregate(rows, property, name, value_at, date_format)
   return name == "Min" and low or high
 end
 
+function M.for_view(view)
+  if (not view.type or view.type == "table") and type(view.summaries) == "table" and not vim.islist(view.summaries) then
+    return view.summaries
+  end
+end
+
 function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format)
   if view.summaries == nil then
     return
   end
-  if (view.type and view.type ~= "table") or type(view.summaries) ~= "table" or vim.islist(view.summaries) then
+  local summaries = M.for_view(view)
+  if not summaries then
     diagnostics[#diagnostics + 1] = "summaries require a table view with a property-to-summary mapping"
     return
   end
@@ -112,7 +119,7 @@ function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format
   end
   local cells, any = {}, false
   for i, column in ipairs(columns) do
-    local name = view.summaries[column.property]
+    local name = summaries[column.property]
     cells[i] = ""
     if name then
       local value = aggregate(rows, column.property, name, value_at, date_format)
