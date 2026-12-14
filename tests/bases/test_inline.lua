@@ -417,6 +417,28 @@ serial = item.query.serial
   eq(false, child.bo.modified)
 end
 
+T["moves inline display state with its fence and releases only removed markers"] = function()
+  open_queue "![[Queue.base]]\n```base\nviews:\n  - name: Original\n```"
+  child.lua [[
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+item = inline.at_cursor()
+ns = vim.api.nvim_create_namespace "obsidian-bases-fences"
+function marks() return #vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) end
+assert(inline.set_display("collapse"))
+vim.api.nvim_buf_set_lines(0, 1, 1, false, { "```base", "views:", "  - name: Other", "```" })
+inline.refresh(0)
+inline.refresh(0)
+]]
+  eq(2, child.lua_get "marks()")
+  eq(true, child.lua_get "state.items[item.key] == item and item.collapsed and item.anchor_row == 8")
+  eq(true, child.lua_get "state.panels[4].line_items[1] ~= item and not state.panels[4].line_items[1].collapsed")
+  child.lua [[vim.api.nvim_buf_set_lines(0, 5, -1, false, {}); inline.refresh(0)]]
+  eq(1, child.lua_get "marks()")
+  eq(true, child.lua_get "state.items[item.key] == nil")
+  child.lua [[inline.detach(0)]]
+  eq(0, child.lua_get "marks()")
+end
+
 T["focuses a fenced Base from its body even when its results are below the viewport"] = function()
   open_queue("![[Queue.base]]\n```base\n" .. string.rep("# comment\n", 20) .. [=[
 filters: 'status == "waiting"'

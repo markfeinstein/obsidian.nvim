@@ -638,12 +638,19 @@ draw = function(state)
   schedule_panel_sync(state)
 end
 
-local function dispose_item(item)
+local function dispose_query(item)
   item.token = item.token + 1
   if item.query then
     item.query:dispose()
     item.query = nil
     item.query_key = nil
+  end
+end
+
+local function dispose_item(item)
+  dispose_query(item)
+  if item.spec and item.spec.dispose then
+    item.spec.dispose()
   end
 end
 
@@ -655,7 +662,7 @@ local function refresh_item(state, item)
 
   local definition, err, failure = item.spec.load()
   if not definition then
-    dispose_item(item)
+    dispose_query(item)
     if item.verified and failure == "parse" then
       item.result = model.stale(item.verified, "invalid")
       table.insert(item.result.diagnostics, 1, err)
@@ -745,7 +752,7 @@ local function refresh_now(state, rescan)
   local next_items = {}
   local scope
 
-  for _, discovered in ipairs(base_embed.discover(state.buf)) do
+  for _, discovered in ipairs(base_embed.discover(state.buf, previous)) do
     local item = previous[discovered.key]
     -- A shortest-path link can resolve to a different definition even
     -- though neither its source range nor its literal target changed.

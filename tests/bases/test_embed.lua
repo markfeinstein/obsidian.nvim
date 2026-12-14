@@ -94,6 +94,7 @@ T["parses fenced base blocks and ignores examples in other fences"] = function()
   eq(vim.fs.joinpath(root, "Inline.md"), spec.context_path)
   local definition = spec.load()
   eq("Inline", definition.view_name)
+  spec.dispose()
 
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "```markdown", "![[Projects.base]]", "```" })
   vim.api.nvim_win_set_cursor(0, { 2, 5 })
@@ -102,6 +103,35 @@ T["parses fenced base blocks and ignores examples in other fences"] = function()
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "%% ![[Projects.base]] %%" })
   vim.api.nvim_win_set_cursor(0, { 1, 7 })
   eq(nil, base_embed.at_cursor(buf))
+end
+
+T["tracks the original fence through collisions, deletion and undo"] = function()
+  local original = { "```base", "views:", "  - name: Original", "```" }
+  local other = { "~~~base", "views:", "  - name: Other", "~~~" }
+  local buf = note_buffer("Tracked.md", vim.list_extend(original, other))
+  local spec = assert(base_embed.at_cursor(buf))
+  local identity = spec.load().identity
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "# Header" })
+  eq("Original", spec.load().view_name)
+  vim.api.nvim_buf_set_lines(buf, 1, 1, false, other)
+  eq("Original", spec.load().view_name)
+  eq(identity, spec.load().identity)
+
+  -- Start a new undo block before deleting the original, leaving another
+  -- valid Base exactly where the original was.
+  vim.bo[buf].undolevels = vim.bo[buf].undolevels
+  vim.api.nvim_buf_set_lines(buf, 5, 9, false, {})
+  local definition, err, failure = spec.load()
+  eq(nil, definition)
+  eq(true, err:find("removed", 1, true) ~= nil)
+  eq(nil, failure)
+  vim.cmd "silent undo"
+  eq("Original", spec.load().view_name)
+  spec.dispose()
+  spec.dispose()
+  eq(nil, spec.load())
+  local ns = vim.api.nvim_create_namespace "obsidian-bases-fences"
+  eq({}, vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}))
 end
 
 T["does not render linked-Base action hints or change Markdown"] = function()

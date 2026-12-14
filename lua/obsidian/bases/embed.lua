@@ -7,6 +7,7 @@ local resolver = require "obsidian.bases.resolver"
 local vault_scope = require "obsidian.bases.scope"
 
 local M = {}
+local fence_namespace = vim.api.nvim_create_namespace "obsidian-bases-fences"
 
 local function is_base_target(target)
   local path = embeds.target_parts(target)
@@ -51,40 +52,69 @@ local function fence_info(line)
   end
 end
 
-local function fenced_region_spec(buf, region, source_path)
+local function fenced_region_spec(buf, region, source_path, previous)
   local scope, scope_err = vault_scope.capture(source_path)
   if not scope then
     return nil, scope_err
   elseif not vault_scope.contains(scope, source_path, { allow_missing = true }) then
     return nil, "Base source context is outside the vault: " .. source_path
   end
-  local opener_row = region.range.start_row
-  local identity = table.concat({ source_path, "inline-base", opener_row }, ":")
+  if previous and previous.context_path == source_path and vim.deep_equal(previous.scope, scope) then
+    return previous
+  end
+
+  -- Track the opening marker, not the editable YAML or a line number. Right
+  -- gravity follows insertions above; deleting the marker invalidates the
+  -- range even if a different block takes its place. Undo restores it.
+  local opener = region.opener_range
+  local mark = vim.api.nvim_buf_set_extmark(buf, fence_namespace, opener.start_row, opener.start_col, {
+    end_col = opener.end_col,
+    right_gravity = true,
+    end_right_gravity = false,
+    invalidate = true,
+  })
+  local function opener_row()
+    if mark and vim.api.nvim_buf_is_loaded(buf) then
+      local pos = vim.api.nvim_buf_get_extmark_by_id(buf, fence_namespace, mark, { details = true })
+      if pos[3] and not pos[3].invalid then
+        return pos[1]
+      end
+    end
+  end
+  local identity = table.concat({ source_path, "inline-base", mark }, ":")
   local spec = {
     path = identity,
     view = nil,
     context_path = source_path,
     scope = vault_scope.copy(scope),
     inline = true,
+    opener_row = opener_row,
+    dispose = function()
+      if mark and vim.api.nvim_buf_is_loaded(buf) then
+        vim.api.nvim_buf_del_extmark(buf, fence_namespace, mark)
+      end
+      mark = nil
+    end,
     load = function(selection)
       if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
         return nil, "invalid Base definition: embedding buffer is no longer available"
       end
       local current = BufferDocument.get(buf)
+      local row = opener_row()
       local current_region
       for _, candidate in ipairs(current.regions) do
-        if candidate.kind == "fenced_code" and candidate.range.start_row == opener_row then
+        if candidate.kind == "fenced_code" and candidate.range.start_row == row then
           current_region = candidate
           break
         end
       end
-      if not current_region or not fence_info(current.lines[opener_row + 1] or "") then
+      if not current_region or not fence_info(current.lines[row + 1] or "") then
         return nil, "invalid Base definition: fenced base block was moved or removed"
       end
       local current_close = current_region.closer_range and current_region.closer_range.start_row
         or current_region.range.end_row
       local lines = {}
-      for source_row = opener_row + 1, current_close - 1 do
+      for source_row = row + 1, current_close - 1 do
         lines[#lines + 1] = current.lines[source_row + 1]
       end
       return Definition.parse(lines, {
@@ -146,10 +176,12 @@ end
 ---@field kind "linked"|"fenced"
 ---@field range obsidian.Range
 
----Discover every eligible Base embed in a Markdown buffer.
+---Discover every eligible Base embed in a Markdown buffer. The caller owns
+---each fenced spec and must dispose it once it is no longer retained.
 ---@param buf integer|nil
+---@param previous table<string, obsidian.bases.InlineItem>?
 ---@return obsidian.bases.EmbeddedDefinition[]
-function M.discover(buf)
+function M.discover(buf, previous)
   if not buf or buf == 0 then
     buf = vim.api.nvim_get_current_buf()
   end
@@ -181,13 +213,20 @@ function M.discover(buf)
     end
   end
 
+  local fences = {}
+  for _, item in pairs(previous or {}) do
+    local row = item.spec and item.spec.opener_row and item.spec.opener_row()
+    if row then
+      fences[row] = item.spec
+    end
+  end
   for _, region in ipairs(document.regions) do
     if region.kind == "fenced_code" and fence_info(document.lines[region.range.start_row + 1] or "") then
-      local spec, err = fenced_region_spec(buf, region, source_path)
+      local spec, err = fenced_region_spec(buf, region, source_path, fences[region.range.start_row])
       local anchor = region.closer_range and region.closer_range.start_row
         or math.max(region.range.start_row, region.range.end_row - 1)
       found[#found + 1] = {
-        key = table.concat({ "fenced", region.range.start_row }, ":"),
+        key = spec and spec.path or ("fenced:" .. region.range.start_row),
         anchor_row = anchor,
         spec = spec,
         error = err,
