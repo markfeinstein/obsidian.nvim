@@ -1,3 +1,18 @@
+-- Detect only unclaimed filetypes; don't replace a user's *.base mapping.
+local function attach_base(args)
+  require("obsidian.bases.editor").attach(args.buf)
+end
+
+vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "BufFilePost" }, {
+  group = vim.api.nvim_create_augroup("obsidian.bases.authoring", { clear = true }),
+  pattern = "*.base",
+  callback = attach_base,
+})
+-- A plugin manager may source this plugin after the read event.
+if vim.api.nvim_buf_get_name(0):match "%.base$" then
+  attach_base { buf = vim.api.nvim_get_current_buf() }
+end
+
 vim.api.nvim_create_user_command("Obsidian", function(data)
   if not Obsidian or not Obsidian.opts then
     require("obsidian.log").err "obsidian.nvim did not finish setup"

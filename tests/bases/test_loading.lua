@@ -14,7 +14,7 @@ return loaded
 ]]
 end
 
-T["setup, ordinary definitions and disabled standalone files leave Bases unloaded"] = function()
+T["setup and ordinary definitions leave Bases unloaded; raw files load only the editor"] = function()
   eq({}, loaded_modules())
   local files = h.child_mock_vault_contents(child, {
     ["Plain.md"] = "no links here",
@@ -32,7 +32,10 @@ return locations
   eq({}, locations)
   eq({}, loaded_modules())
   child.cmd("edit " .. vim.fn.fnameescape(files["Plain.base"]))
-  eq({}, loaded_modules())
+  h.child_wait(child, [[return #vim.diagnostic.get(0) > 0]], { desc = "raw Base validation" })
+  local loaded = loaded_modules()
+  table.sort(loaded)
+  eq({ "obsidian.bases.editor", "obsidian.bases.validation" }, loaded)
 end
 
 T["completion and failed opens do not load renderers or the evaluator"] = function()
