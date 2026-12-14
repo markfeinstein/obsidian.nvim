@@ -420,6 +420,57 @@ T["pins distinct this.file contexts"] = function()
   eq(1, archive.matches[1].index)
 end
 
+T["matches both this and this.file against links for each pinned note"] = function()
+  local candidates = {}
+  for _, name in ipairs { "X", "Y" } do
+    local author = "[[" .. name .. "|Alias]]"
+    candidates[#candidates + 1] = {
+      note = { author = author, authors = { author } },
+      file = { path = "By " .. name .. ".md", links = { { path = name } } },
+    }
+    candidates[#candidates + 1] = { file = { path = name .. ".md" } }
+  end
+  for index, name in ipairs { "X", "Y" } do
+    for _, reference in ipairs { "this", "this.file" } do
+      local result, err = evaluate {
+        rows = candidates,
+        this_file = { path = name .. ".md", properties = { title = name } },
+        global_filter = "author == " .. reference,
+        view_filter = ("authors.contains(%s) && file.hasLink(%s)"):format(reference, reference),
+        formulas = {
+          reverse = "this == author",
+          title = "this.file.properties.title",
+          pinned = "this",
+          same = "this == this.file",
+          literal = '"this"',
+        },
+      }
+      eq(nil, err)
+      eq("current", result.state)
+      eq(1, #result.matches)
+      eq((index - 1) * 2, result.matches[1].index)
+      eq(
+        { reverse = true, title = name, pinned = name .. ".md", same = true, literal = "this" },
+        result.matches[1].formulas
+      )
+    end
+  end
+end
+
+T["uses the current file when no containing note is pinned"] = function()
+  local result, err = evaluate {
+    rows = rows,
+    global_filter = "file == this && this.file.properties.status == status",
+    formulas = { path = "this.path" },
+  }
+  eq(nil, err)
+  eq("current", result.state)
+  eq(2, #result.matches)
+  for index, match in ipairs(result.matches) do
+    eq(rows[index].file.path, match.formulas.path)
+  end
+end
+
 T["keeps unsupported evaluation distinct from empty results"] = function()
   local empty = evaluate { global_filter = 'status == "missing"', rows = rows }
   eq("current", empty.state)

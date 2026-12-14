@@ -5,6 +5,7 @@ import {
   compileFormulaSet,
   createFileContext,
   Evaluator,
+  fileValue,
   fromJs,
   isTruthy,
   normalizeFrontmatterProperties,
@@ -30,6 +31,14 @@ function serializeDiagnostic(diagnostic) {
 // rather than walking the AST eagerly and breaking short-circuit semantics.
 class CheckedEvaluator extends Evaluator {
   failure;
+
+  // Both files are already normalized; bypass 0.2.0's registry scan and its
+  // object wrapper for `this`. A File's own `.file` field returns itself.
+  resolveIdentifier(name, scope) {
+    if (name === "file") return fileValue(this.context.file);
+    if (name === "this") return fileValue(this.context.thisFile ?? this.context.file);
+    return super.resolveIdentifier(name, scope);
+  }
 
   eval(ast, scope) {
     const value = super.eval(ast, scope);
