@@ -67,6 +67,7 @@ local backends = {
 ---@field unregister fun()|nil
 ---@field ready boolean
 ---@field pending fun()[]
+---@field backlink_counts table<string,integer>?
 
 ---@type obsidian.cache.State?
 local state = nil
@@ -133,6 +134,7 @@ local function schedule_flush()
     return
   end
   generation = generation + 1
+  state.backlink_counts = nil
   if not state.backend.flush then
     return
   end
@@ -508,25 +510,28 @@ end
 ---@param note obsidian.Note
 ---@return integer
 function M.notes.backlink_count(note)
-  if not state or not state.ready then
+  if not state or not state.ready or not note.path then
     return 0
   end
-
-  local refs = {}
-  for _, ref in ipairs(note:get_reference_paths { urlencode = true }) do
-    refs[ref:lower()] = true
-  end
-
-  local count = 0
-  for _, row in pairs(state.backend:all()) do
-    for _, link in ipairs(row.links_out or {}) do
-      local target = link.target:gsub("^%./", ""):gsub("^/", ""):lower()
-      if refs[target] then
-        count = count + 1
+  if not state.backlink_counts then
+    local links = require "obsidian.index.links"
+    local lookup, counts = links.new(), {}
+    local rows = state.backend:all()
+    local start = #state.vault + 2
+    for path in pairs(rows) do
+      links.add(lookup, path, path:sub(start))
+    end
+    for path, row in pairs(rows) do
+      for _, link in ipairs(row.links_out or {}) do
+        local target = links.resolve(link.target, path:sub(start), lookup)
+        if target then
+          counts[target] = (counts[target] or 0) + 1
+        end
       end
     end
+    state.backlink_counts = counts
   end
-  return count
+  return state.backlink_counts[vim.fs.normalize(tostring(note.path))] or 0
 end
 
 ---Find cached headings whose original text or normalized anchor contains `query`.

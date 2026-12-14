@@ -365,4 +365,19 @@ T["uses typed custom summaries after limiting and excluding hidden groups"] = fu
   eq({ "AverageHours: 2.5", "CountDone: 1", "Year: 2025", "Filled: 2" }, result.summary_cells)
 end
 
+T["only follows YAML value links, never comment links or link-shaped keys"] = function()
+  write("Source.md", { "---", 'author: "[[B#Heading]]" # was [[C]]', "# [[C]]", "---", "[body](D.md)" })
+  for _, path in ipairs { "B.md", "C.md", "D.md" } do
+    write(path, { "# Heading" })
+  end
+  local result = evaluate {
+    [[filters: 'file.name == "Source" && file.hasLink("B") && file.hasLink("D") && !file.hasLink("C")']],
+    "views: [{type: table, order: [file.links]}]",
+  }
+  eq(1, result.matched_count)
+  eq(2, #result.rows[1].file.links)
+  result = evaluate { [[filters: 'file.backlinks.length > 0']], "views: [{type: table}]" }
+  eq(2, result.matched_count)
+end
+
 return T

@@ -13,7 +13,7 @@ local T = new_set {
         vim.fn.delete(tostring(Obsidian.dir), "rf")
       end
       Obsidian = nil
-      require("obsidian.lsp.watchfiles").reset_handlers()
+      -- cache.shutdown unregisters its own listener. Preserve other indexes.
     end,
   },
 }
@@ -38,7 +38,7 @@ T["json backend"]["persists schema v2 entries"] = function()
 
   local decoded = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   eq(2, decoded.schema_version)
-  eq(6, decoded.indexer_version)
+  eq(7, decoded.indexer_version)
   eq(vault, decoded.vault)
   eq("note", decoded.entries[note_path].kind)
   eq(nil, decoded.notes)
@@ -69,7 +69,7 @@ T["json backend"]["rebuilds incompatible cache envelopes"] = function()
 
   local decoded = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   eq(2, decoded.schema_version)
-  eq(6, decoded.indexer_version)
+  eq(7, decoded.indexer_version)
   eq(nil, decoded.version)
   eq(nil, decoded.notes)
 end
@@ -738,6 +738,29 @@ T["cache backends"]["filters links, tags, tasks, and headings through document e
   eq(1, #row.tasks)
   eq("shown task", row.tasks[1].text)
   eq({ { anchor = "#real", header = "Real", level = 1, line = 7 } }, row.headings)
+end
+
+T["cache backends"]["counts sibling links only once and ignores YAML comments"] = function()
+  local dir = Path.temp { suffix = "-obsidian-cache" }
+  local books = dir / "Books"
+  books:mkdir { parents = true }
+  Obsidian = { dir = dir }
+  local root, sibling = tostring(dir / "Sam.md"), tostring(dir / "Books" / "Sam.md")
+  helpers.write("# Sam", root)
+  helpers.write("# Sam", sibling)
+  local book = tostring(dir / "Books" / "Book.md")
+  helpers.write("---\nauthor: '[[Sam#Intro]]' # [[Sam]]\n# [[Sam]]\n---\n[one](Sam.md) [[/Sam]]", book)
+  local cache = require "obsidian.cache"
+  cache.setup { enabled = true, backend = "memory" }
+  assert(vim.wait(1000, cache.is_ready))
+  local Note = require "obsidian.note"
+  eq(2, cache.notes.backlink_count(Note.new("Sam", {}, {}, sibling)))
+  eq(1, cache.notes.backlink_count(Note.new("Sam", {}, {}, root)))
+  eq(3, #cache.notes.find(book).links_out)
+  helpers.write("[[Sam]]", book)
+  require("obsidian.lsp.watchfiles").handle { { type = "changed", path = book } }
+  eq(1, cache.notes.backlink_count(Note.new("Sam", {}, {}, sibling)))
+  eq(0, cache.notes.backlink_count(Note.new("Sam", {}, {}, root)))
 end
 
 return T

@@ -1,10 +1,9 @@
-local vim_uri = require("obsidian.compat").uri
+local links = require "obsidian.index.links"
 local buffer = require "obsidian.bases.buffer"
 local cache_note = require "obsidian.cache.note"
 local filetypes = require "obsidian.filetypes"
 local all_files = require "obsidian.index.files"
 local vault_scope = require "obsidian.bases.scope"
-local uri = require "obsidian.uri"
 local fs_util = require "obsidian.util.fs"
 
 local M = {}
@@ -152,85 +151,20 @@ local function buffer_overlays(index_rows, scope, previous)
   return overlays
 end
 
-local function lookup_add(lookup, key, path)
-  key = key:lower()
-  local values = lookup[key]
-  if not values then
-    lookup[key] = { path }
-  elseif not vim.tbl_contains(values, path) then
-    values[#values + 1] = path
-  end
-end
-
-local function without_markdown_extension(path)
-  local extension = filetypes.extension(path)
-  if markdown_extensions[extension] then
-    return path:sub(1, -(#extension + 2))
-  end
-  return path
-end
-
 local function link_lookup(rows)
-  local lookup = { paths = {}, note_paths = {}, aliases = {} }
+  local lookup = links.new()
   for _, row in ipairs(rows) do
-    local rel = row.file.path:gsub("\\", "/")
-    lookup_add(lookup.paths, rel, row.path)
-    lookup_add(lookup.note_paths, without_markdown_extension(rel), row.path)
-    local suffix = rel
-    while suffix do
-      lookup_add(lookup.aliases, suffix, row.path)
-      lookup_add(lookup.aliases, without_markdown_extension(suffix), row.path)
-      suffix = suffix:match "^[^/]+/(.+)$"
-    end
+    links.add(lookup, row.path, row.file.path)
   end
   return lookup
-end
-
-local function is_internal_target(target)
-  return not uri.is_uri(target) and not vim.startswith(target, "//")
-end
-
-local function target_candidates(target, source_rel)
-  if target == "" or not is_internal_target(target) then
-    return {}
-  end
-  local ok, decoded = pcall(vim_uri.decode, target)
-  target = (ok and decoded or target):gsub("\\", "/"):gsub("[#%^].*$", "")
-  local candidates = {}
-  local function add(value, exact)
-    value = vim.fs.normalize(value):gsub("\\", "/"):gsub("^%./", ""):gsub("^/", "")
-    candidates[#candidates + 1] = { path = value, exact = exact }
-  end
-  if vim.startswith(target, "./") or vim.startswith(target, "../") then
-    add(vim.fs.joinpath(vim.fs.dirname(source_rel), target), true)
-  else
-    -- Match native note navigation: exact sibling, vault path, unique suffix.
-    if not vim.startswith(target, "/") then
-      add(vim.fs.joinpath(vim.fs.dirname(source_rel), target), true)
-    end
-    add(target, vim.startswith(target, "/"))
-  end
-  return candidates
-end
-
-local function resolve_target(target, source_rel, lookup)
-  for _, candidate in ipairs(target_candidates(target, source_rel)) do
-    local key = candidate.path:lower()
-    -- Never let a basename elsewhere make an exact path ambiguous. Explicit
-    -- relative/root paths must also not fall back to a different vault file.
-    local matches = lookup.paths[key] or lookup.note_paths[key] or (not candidate.exact and lookup.aliases[key] or nil)
-    if matches then
-      return #matches == 1 and matches[1] or nil
-    end
-  end
 end
 
 local function enrich_outgoing(row, lookup, vault)
   for _, outgoing in ipairs(row.cache.links_out or {}) do
     -- An unresolved internal link still belongs in file.links; an external URL
     -- does not. Resolution failure alone cannot distinguish those two cases.
-    if is_internal_target(outgoing.target or "") then
-      local target_path = resolve_target(outgoing.target or "", row.file.path, lookup)
+    if links.internal(outgoing.target or "") then
+      local target_path = links.resolve(outgoing.target or "", row.file.path, lookup)
       local link = {
         path = outgoing.target,
         kind = outgoing.kind,
@@ -258,7 +192,7 @@ local function enrich_backlinks(rows, lookup)
   local seen = {}
   for _, source_row in ipairs(rows) do
     for _, outgoing in ipairs(source_row.cache.links_out or {}) do
-      local target_path = resolve_target(outgoing.target or "", source_row.file.path, lookup)
+      local target_path = links.resolve(outgoing.target or "", source_row.file.path, lookup)
       if target_path then
         local key = target_path .. "\0" .. source_row.path
         if not seen[key] then
