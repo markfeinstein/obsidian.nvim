@@ -536,6 +536,31 @@ local function infer_missing_input(input, declared_type)
   return scalar_input(input)
 end
 
+---A board move cannot rely on stringifying the group label: "1" and 1
+---are different groups. Use exactly the coercion that apply() will use.
+function M.group_input(value, expected, declared_type)
+  if value == nil or value == vim.NIL or type(value) == "table" or expected == vim.NIL or type(expected) == "table" then
+    return nil
+  end
+  local input = tostring(value)
+  local decoded, replacement
+  if expected == nil then
+    decoded, replacement = infer_missing_input(input, declared_type)
+  else
+    decoded, replacement = coerce_input(input, expected, declared_type)
+  end
+  if replacement and vim.deep_equal(decoded, value) then
+    return input
+  end
+end
+
+function M.group_key(property)
+  local key = M.property_key(property)
+  if key and not reserved_properties[key] then
+    return key
+  end
+end
+
 local function validate_insert_line(property, value, replacement)
   if property:find("\n", 1, true) or property:find("\r", 1, true) or property:find(":", 1, true) then
     return nil, "the property name cannot be represented safely by the current YAML parser"

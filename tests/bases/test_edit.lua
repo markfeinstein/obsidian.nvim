@@ -812,4 +812,14 @@ T["never offers or applies a lossy replacement for a nested flow list"] = functi
   eq("[]", edit.input_default(nil, "multitext"))
 end
 
+T["board targets must round trip to the same scalar type"] = function()
+  eq("false", edit.group_input(false, true, "checkbox"))
+  eq("1", edit.group_input(1, nil, "number"))
+  eq(nil, edit.group_input("1", 2, "number"))
+  eq(nil, edit.group_input(vim.NIL, "open"))
+  eq(nil, edit.group_input("closed", vim.NIL))
+  eq(nil, edit.group_key "formula.progress")
+  eq(nil, edit.group_key "note.tags")
+end
+
 return T

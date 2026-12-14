@@ -248,4 +248,73 @@ views:
   eq(buf, child.api.nvim_get_current_buf())
 end
 
+local board = {
+  ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: kanban
+    name: Board
+    order: [file.name]
+    groupBy: {property: note.status}
+    groupOrder: [open, closed, null]
+]],
+  ["One.md"] = "---\nstatus: open # keep\nother: 11\n---\nBody",
+}
+
+local function select_card()
+  child.lua [[
+    local s = require("obsidian.bases.workspace").get(0)
+    local card = s.board_cards[1]
+    vim.api.nvim_win_set_cursor(0, { card.line, card.col })
+    vim.ui.select = function(items, opts, cb)
+      assert(#items == 1 and opts.format_item(items[1]) == "closed")
+      cb(items[1], 1)
+    end
+  ]]
+end
+
+T["moves a card into an empty column and follows it without saving"] = function()
+  local paths = open(board)
+  select_card()
+  child.type_keys "m"
+  h.child_wait(
+    child,
+    [[
+    local s = require("obsidian.bases.workspace").get(0)
+    local card = s.board_cards[1]
+    return card and card.group_index == 2 and vim.api.nvim_win_get_cursor(0)[2] == card.col
+  ]]
+  )
+  local buf = child.fn.bufnr(paths["One.md"])
+  eq({ "---", "status: closed # keep", "other: 11", "---", "Body" }, child.api.nvim_buf_get_lines(buf, 0, -1, false))
+  eq(true, child.api.nvim_get_option_value("modified", { buf = buf }))
+  eq("status: open # keep", vim.fn.readfile(paths["One.md"])[2])
+end
+
+T["refuses moves when the Base changes before a debounced refresh"] = function()
+  local paths = open(board)
+  local buf = child.fn.bufadd(paths["One.md"])
+  child.fn.bufload(buf)
+  local tick = child.api.nvim_buf_get_changedtick(buf)
+  select_card()
+  child.lua [[vim.ui.select = function(items, _, cb) finish_move = function() cb(items[1]) end end]]
+  child.type_keys "m"
+  local replacement = board["Tasks.base"]:gsub("note.status", "note.priority")
+  vim.fn.writefile(vim.split(replacement, "\n", { plain = true }), paths["Tasks.base"])
+  child.lua [[finish_move()]]
+  eq(tick, child.api.nvim_buf_get_changedtick(buf))
+  eq(false, child.api.nvim_get_option_value("modified", { buf = buf }))
+  eq("status: open # keep", child.api.nvim_buf_get_lines(buf, 1, 2, false)[1])
+end
+
+T["does not move a card after the prompt's source revision changes"] = function()
+  local paths = open(board)
+  select_card()
+  child.lua [[vim.ui.select = function(items, _, cb) finish_move = function() cb(items[1]) end end]]
+  child.type_keys "m"
+  vim.fn.writefile({ "---", "status: replaced", "---" }, paths["One.md"])
+  child.lua [[finish_move()]]
+  eq(false, child.lua_get [[vim.iter(vim.api.nvim_list_bufs()):any(function(buf) return vim.bo[buf].modified end)]])
+  eq("status: replaced", vim.fn.readfile(paths["One.md"])[2])
+end
+
 return T

@@ -37,6 +37,7 @@ local M = {}
 ---@field board_mode boolean
 ---@field board_cards table[]
 ---@field board_columns table[]
+---@field moved_path string?
 ---@field cards_mode boolean
 ---@field gallery_cards table[]
 ---@field gallery_columns integer
@@ -445,6 +446,17 @@ local function render(state, result)
         end
       end
     end
+  end
+  if state.moved_path and result.status ~= "refreshing" then
+    if state.buf == vim.api.nvim_get_current_buf() then
+      for _, card in ipairs(state.board_cards) do
+        if card.row.path == state.moved_path then
+          vim.api.nvim_win_set_cursor(0, { card.line, card.col })
+          break
+        end
+      end
+    end
+    state.moved_path = nil
   end
   if state.thumbnails_enabled then
     schedule_thumbnail_update(state)
@@ -919,6 +931,7 @@ local function edit_cell(state)
     vim.notify("Nested or unrepresentable properties are read-only", vim.log.levels.WARN)
     return
   end
+  local definition = state.definition
   local result_identity = state.result.identity
   local row_path = row.path
   local row_revision = vim.deepcopy(row.revision)
@@ -932,7 +945,11 @@ local function edit_cell(state)
       return
     end
     local current_result = state.result
-    if not editable_table(current_result) or current_result.identity ~= result_identity then
+    if
+      not editable_table(current_result)
+      or current_result.identity ~= result_identity
+      or not controls.definition_current(state, definition)
+    then
       vim.notify("Bases edit refused: the result changed while the prompt was open", vim.log.levels.ERROR)
       return
     end
@@ -1011,7 +1028,7 @@ local function edit_property_type(state)
     vim.notify("Property type metadata revision is unavailable", vim.log.levels.WARN)
     return
   end
-  local selected_result = state.result
+  local selected_result, definition = state.result, state.definition
   vim.ui.select(property_types.supported_types, {
     prompt = ("Set declared type for %s%s: "):format(
       column.label,
@@ -1021,7 +1038,11 @@ local function edit_property_type(state)
     if not type_name or states[state.buf] ~= state then
       return
     end
-    if state.result ~= selected_result or not editable_table(state.result) then
+    if
+      state.result ~= selected_result
+      or not editable_table(state.result)
+      or not controls.definition_current(state, definition)
+    then
       vim.notify("Bases type change refused: the result changed while the prompt was open", vim.log.levels.ERROR)
       return
     end
@@ -1049,6 +1070,73 @@ local function edit_property_type(state)
       vim.log.levels.INFO
     )
     refresh(state)
+  end)
+end
+
+local function move_to_group(state)
+  local card = board_card_under_cursor(state)
+  local result, definition = state.result, state.definition
+  if not card or not result or result.status ~= "ready" or result.freshness ~= "current" or not state.query then
+    vim.notify("Place the cursor on a current Kanban card", vim.log.levels.WARN)
+    return
+  end
+  local row = card.row
+  local property = result.grouping and edit.group_key(result.grouping.property)
+  if not property or not edit.note_identity(row.path, row.cache) then
+    vim.notify("Only note cards grouped by editable scalar properties can move", vim.log.levels.WARN)
+    return
+  end
+  local revision = state.query.context.property_types_revision
+  local types = property_types.get(vault_scope.index_opts(state.scope))
+  if not revision or types.status == "invalid" or not vim.deep_equal(revision, types.revision) then
+    vim.notify("Refresh with valid property types before moving a card", vim.log.levels.WARN)
+    return
+  end
+  local _, declared = property_types.type_for(property, types)
+  local expected = row.note[property]
+  local options = {}
+  for _, group in ipairs(result.groups) do
+    local input = edit.group_input(group.value, expected, declared)
+    if input and group.key ~= result.groups[card.group_index].key then
+      options[#options + 1] = { label = group.label, input = input }
+    end
+  end
+  if #options == 0 then
+    vim.notify("No other writable column of the same type", vim.log.levels.WARN)
+    return
+  end
+  vim.ui.select(options, {
+    prompt = "Move " .. row.file.name .. " to:",
+    format_item = function(choice)
+      return choice.label
+    end,
+  }, function(choice)
+    if not choice or states[state.buf] ~= state then
+      return
+    end
+    if state.result ~= result or not controls.definition_current(state, definition) then
+      vim.notify("Bases move refused: the result or definition changed", vim.log.levels.WARN)
+      return
+    end
+    local changed, err = edit.apply {
+      path = row.path,
+      property = property,
+      expected = expected,
+      revision = row.revision,
+      input = choice.input,
+      insert_missing = expected == nil,
+      declared_type = declared,
+      property_types_revision = revision,
+      vault = state.scope.vault,
+      config_dir = state.scope.config_dir,
+    }
+    if not changed then
+      vim.notify("Bases move refused: " .. tostring(err), vim.log.levels.ERROR)
+    elseif changed.changed then
+      state.moved_path = row.path
+      vim.notify("Moved " .. row.file.name .. " in buffer; write the note to save it")
+      refresh(state)
+    end
   end)
 end
 
@@ -1232,6 +1320,9 @@ local function install_actions(state)
   vim.keymap.set("n", "e", function()
     edit_cell(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: edit property" }))
+  vim.keymap.set("n", "m", function()
+    move_to_group(state)
+  end, vim.tbl_extend("force", opts, { desc = "Bases: move Kanban card" }))
   vim.keymap.set("n", "t", function()
     edit_property_type(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: change declared property type" }))
@@ -1270,7 +1361,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, v view, s sort, / filter, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, s sort, / filter, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))

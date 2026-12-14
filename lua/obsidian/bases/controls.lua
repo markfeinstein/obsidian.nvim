@@ -15,6 +15,18 @@ function M.description(state)
   end
 end
 
+-- A prompt can return before a watched edit reaches the debounced renderer.
+-- Re-read the pinned source before changing anything in a different buffer.
+function M.definition_current(state, expected)
+  local latest = state.spec.load(state.selection)
+  return latest ~= nil
+    and expected ~= nil
+    and latest.identity == expected.identity
+    and latest.revision == expected.revision
+    and latest.view_index == expected.view_index
+    and vim.deep_equal(latest.raw, expected.raw)
+end
+
 function M.install(state, refresh)
   local function map(key, label, action)
     vim.keymap.set("n", key, function()
