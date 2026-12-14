@@ -274,7 +274,7 @@ T["formats timestamps only for display and summarizes typed values after limitin
   eq({ "Filled: 2", "Earliest: " .. stamp, "Sum: 5", "Average: 5", "Checked: 1", "Unique: 1" }, result.summary_cells)
 end
 
-T["does not let a Markdown link override a same-spelling wiki property"] = function()
+T["resolves same-spelling wiki properties and Markdown links to their sibling"] = function()
   vim.fn.mkdir(root .. "/Nested")
   write("Target.md", { "root" })
   write("Nested/Target.md", { "sibling" })
@@ -289,8 +289,8 @@ T["does not let a Markdown link override a same-spelling wiki property"] = funct
     "    order: [formula.jump, formula.path]",
   }
   local row = result.rows[1]
-  eq("Target.md", row.formulas.path)
-  eq("Target.md", row.formula_links["formula.jump"].targets[1].path)
+  eq("Nested/Target.md", row.formulas.path)
+  eq("Nested/Target.md", row.formula_links["formula.jump"].targets[1].path)
 end
 
 T["computed links use folded exact paths before aliases and never invent attachment stems"] = function()
@@ -314,7 +314,7 @@ T["computed links use folded exact paths before aliases and never invent attachm
   }
   local row = result.rows[1]
   eq({ "true", "true", "Cover.png", "Nested/Target.md", "target.md", "Target" }, row.cells)
-  eq("target.md", row.formula_links["formula.jump"].targets[1].path)
+  eq("Nested/Target.md", row.formula_links["formula.jump"].targets[1].path)
 end
 
 T["hasLink respects the index even when a relative target looks like another root file"] = function()
@@ -325,7 +325,7 @@ T["hasLink respects the index even when a relative target looks like another roo
   local result = evaluate {
     [[filters: 'file.name == "Source"']],
     "formulas:",
-    [[  root: 'file.hasLink(file("Target.md"))']],
+    [[  root: 'file.hasLink(file("/Target.md"))']],
     [[  sibling: 'file.hasLink(file("Nested/Target.md"))']],
     [[  missing: 'file.links[1].asFile() == null']],
     [[  self: 'file.hasLink(file)']],

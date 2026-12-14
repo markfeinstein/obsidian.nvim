@@ -234,8 +234,7 @@ function normalizeWikilinkProperties(properties, file, linkResolutions) {
       return value;
     }
     const link = normalizeFrontmatterValue(value.trim(), "link");
-    // Only wiki targets have the same precedence as property links. A body
-    // Markdown link with identical text can refer to a different sibling.
+    // Prefer the index's own resolution of this wiki property.
     const path = link.value.path.split("#", 1)[0];
     link.value.resolvedPath = resolvedLinks.has(path)
       ? resolvedLinks.get(path)
@@ -308,10 +307,14 @@ function indexedLinkPath(target, source, lookup) {
   }
   const path = decoded.replaceAll("\\", "/").split(/[#^]/, 1)[0];
   const relative = /^\.\.?\//.test(path);
-  const key = posix.normalize(relative ? posix.join(posix.dirname(source), path) : path)
-    .replace(/^\//, "").toLowerCase();
+  if (!path.startsWith("/")) {
+    const sibling = posix.join(posix.dirname(source), path).toLowerCase();
+    if (Object.hasOwn(lookup.exact, sibling)) return lookup.exact[sibling];
+    if (relative) return null;
+  }
+  const key = posix.normalize(path).replace(/^\//, "").toLowerCase();
   if (Object.hasOwn(lookup.exact, key)) return lookup.exact[key];
-  return relative || path.startsWith("/") ? null : lookup.aliases[key] ?? null;
+  return path.startsWith("/") ? null : lookup.aliases[key] ?? null;
 }
 
 // Keep link metadata separate from plain formula values: sorting, summaries

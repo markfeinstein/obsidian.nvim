@@ -458,7 +458,7 @@ for _, expression in ipairs {
   end
 end
 
-T["prefers source-relative Markdown paths without changing wiki lookup"] = function()
+T["prefers source-relative Markdown and wiki paths before root and suffix matches"] = function()
   local nested = write("Notes/children/Target.md", { "nested" })
   local vault_target = write("children/Target.md", { "vault" })
   local sibling = write("Notes/Sibling.md", { "sibling" })
@@ -474,10 +474,12 @@ T["prefers source-relative Markdown paths without changing wiki lookup"] = funct
   eq("Notes/children/Target.md", rows[source_path].file.links[1].resolvedPath)
   eq("Notes/children/Target.md", rows[source_path].file.links[2].resolvedPath)
   eq("Notes/Sibling.md", rows[source_path].file.links[3].resolvedPath)
-  eq("children/Target.md", rows[wiki_path].file.links[1].resolvedPath)
+  eq("Notes/children/Target.md", rows[wiki_path].file.links[1].resolvedPath)
+  eq("Notes/Sibling.md", rows[wiki_path].file.links[2].resolvedPath)
+  table.insert(source_link, { path = "Notes/Wiki.md", resolvedPath = "Notes/Wiki.md" })
   eq(source_link, rows[nested].file.backlinks)
   eq(source_link, rows[sibling].file.backlinks)
-  eq({ { path = "Notes/Wiki.md", resolvedPath = "Notes/Wiki.md" } }, rows[vault_target].file.backlinks)
+  eq({}, rows[vault_target].file.backlinks)
 end
 
 T["resolves exact root links despite duplicate basenames"] = function()

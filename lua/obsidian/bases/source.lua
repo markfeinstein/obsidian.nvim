@@ -190,7 +190,7 @@ local function is_internal_target(target)
   return not uri.is_uri(target) and not vim.startswith(target, "//")
 end
 
-local function target_candidates(target, source_rel, kind)
+local function target_candidates(target, source_rel)
   if target == "" or not is_internal_target(target) then
     return {}
   end
@@ -204,9 +204,8 @@ local function target_candidates(target, source_rel, kind)
   if vim.startswith(target, "./") or vim.startswith(target, "../") then
     add(vim.fs.joinpath(vim.fs.dirname(source_rel), target), true)
   else
-    -- Markdown paths need not start with './' to be source-relative. Try
-    -- the containing folder before the existing vault/shortest-path lookup.
-    if kind == "markdown" and not vim.startswith(target, "/") then
+    -- Match native note navigation: exact sibling, vault path, unique suffix.
+    if not vim.startswith(target, "/") then
       add(vim.fs.joinpath(vim.fs.dirname(source_rel), target), true)
     end
     add(target, vim.startswith(target, "/"))
@@ -214,8 +213,8 @@ local function target_candidates(target, source_rel, kind)
   return candidates
 end
 
-local function resolve_target(target, source_rel, lookup, kind)
-  for _, candidate in ipairs(target_candidates(target, source_rel, kind)) do
+local function resolve_target(target, source_rel, lookup)
+  for _, candidate in ipairs(target_candidates(target, source_rel)) do
     local key = candidate.path:lower()
     -- Never let a basename elsewhere make an exact path ambiguous. Explicit
     -- relative/root paths must also not fall back to a different vault file.
@@ -231,7 +230,7 @@ local function enrich_outgoing(row, lookup, vault)
     -- An unresolved internal link still belongs in file.links; an external URL
     -- does not. Resolution failure alone cannot distinguish those two cases.
     if is_internal_target(outgoing.target or "") then
-      local target_path = resolve_target(outgoing.target or "", row.file.path, lookup, outgoing.kind)
+      local target_path = resolve_target(outgoing.target or "", row.file.path, lookup)
       local link = {
         path = outgoing.target,
         kind = outgoing.kind,
@@ -259,7 +258,7 @@ local function enrich_backlinks(rows, lookup)
   local seen = {}
   for _, source_row in ipairs(rows) do
     for _, outgoing in ipairs(source_row.cache.links_out or {}) do
-      local target_path = resolve_target(outgoing.target or "", source_row.file.path, lookup, outgoing.kind)
+      local target_path = resolve_target(outgoing.target or "", source_row.file.path, lookup)
       if target_path then
         local key = target_path .. "\0" .. source_row.path
         if not seen[key] then
