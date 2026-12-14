@@ -186,20 +186,26 @@ local function sort_rows(rows, sort, diagnostics)
   end)
 end
 
-local function cells(row, columns)
+local function display_property(property, value, date_format)
+  if summary.is_timestamp(property) and type(value) == "number" then
+    return summary.datetime(value, date_format)
+  end
+  return display_value(value)
+end
+
+local function cells(row, columns, date_format)
   local values = {}
   for _, column in ipairs(columns) do
     local value = value_at(row, column.property)
-    values[#values + 1] = summary.is_timestamp(column.property) and type(value) == "number" and summary.datetime(value)
-      or display_value(value)
+    values[#values + 1] = display_property(column.property, value, date_format)
   end
   return values
 end
 
-local function search_rows(rows, columns, search)
+local function search_rows(rows, columns, search, date_format)
   local needle = vim.fn.tolower(search)
   return vim.tbl_filter(function(row)
-    row.cells = cells(row, columns)
+    row.cells = cells(row, columns, date_format)
     local text = row.file.path .. "\n" .. table.concat(row.cells, "\n")
     return vim.fn.tolower(text):find(needle, 1, true) ~= nil
   end, rows)
@@ -212,7 +218,7 @@ local function group_key(value)
   return type(value) .. ":" .. vim.json.encode(value)
 end
 
-local function group_rows(rows, definition, diagnostics)
+local function group_rows(rows, definition, diagnostics, date_format)
   local spec = definition.view.groupBy
   if spec == nil then
     if definition.view.groupOrder ~= nil then
@@ -245,7 +251,7 @@ local function group_rows(rows, definition, diagnostics)
       group = {
         key = key,
         value = value,
-        label = (value == nil or value == vim.NIL) and "(empty)" or display_value(value),
+        label = (value == nil or value == vim.NIL) and "(empty)" or display_property(spec.property, value, date_format),
         rows = {},
       }
       buckets[key] = group
@@ -270,7 +276,8 @@ local function group_rows(rows, definition, diagnostics)
         or {
           key = key,
           value = value,
-          label = (value == nil or value == vim.NIL) and "(empty)" or display_value(value),
+          label = (value == nil or value == vim.NIL) and "(empty)"
+            or display_property(spec.property, value, date_format),
           rows = {},
         }
     end
@@ -528,8 +535,9 @@ function Query:refresh()
         end
       end
       local diagnostics = presentation_diagnostics(self.definition, types_snapshot)
+      local date_format = self.context.date_format
       if self.context.search then
-        matched = search_rows(matched, result_columns, self.context.search)
+        matched = search_rows(matched, result_columns, self.context.search, date_format)
       end
       local matched_count = #matched
       sort_rows(matched, order, diagnostics)
@@ -540,15 +548,16 @@ function Query:refresh()
           matched = vim.list_slice(matched, 1, limit)
         end
       end
-      local groups, grouping = group_rows(matched, self.definition, diagnostics)
+      local groups, grouping = group_rows(matched, self.definition, diagnostics, date_format)
       if self.definition.view.type == "kanban" and groups == nil then
         diagnostics[#diagnostics + 1] = "kanban rendering requires a supported scalar groupBy; using table fallback"
       end
       vim.list_extend(diagnostics, limitations)
       for _, row in ipairs(matched) do
-        row.cells = row.cells or cells(row, result_columns)
+        row.cells = row.cells or cells(row, result_columns, date_format)
       end
-      local summary_cells = summary.cells(self.definition.view, result_columns, matched, groups, diagnostics, value_at)
+      local summary_cells =
+        summary.cells(self.definition.view, result_columns, matched, groups, diagnostics, value_at, date_format)
       local result = {
         summary_cells = summary_cells,
         identity = model.identity(self.definition, self.context, backend),

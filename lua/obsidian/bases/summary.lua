@@ -5,8 +5,13 @@ function M.is_timestamp(property)
   return property == "file.mtime" or property == "file.ctime"
 end
 
-function M.datetime(milliseconds)
-  return os.date("%Y-%m-%d %H:%M", math.floor(milliseconds / 1000))
+function M.datetime(milliseconds, format)
+  local time = math.floor(milliseconds / 1000)
+  local ok, formatted = pcall(require("obsidian.date").format, time, format or "%Y-%m-%d %H:%M")
+  if ok and type(formatted) == "string" then
+    return formatted
+  end
+  return os.date("%Y-%m-%d %H:%M", time)
 end
 
 local function empty(value)
@@ -16,7 +21,7 @@ end
 local numeric = { Sum = true, Average = true, Min = true, Max = true, Median = true, Range = true, Stddev = true }
 local counts = { Checked = true, Unchecked = true, Empty = true, Filled = true, Unique = true }
 
-local function aggregate(rows, property, name, value_at)
+local function aggregate(rows, property, name, value_at, date_format)
   if not counts[name] and not numeric[name] and name ~= "Earliest" and name ~= "Latest" then
     return nil
   end
@@ -77,7 +82,7 @@ local function aggregate(rows, property, name, value_at)
   elseif n == 0 then
     return "—"
   elseif name == "Earliest" or name == "Latest" then
-    return M.datetime(name == "Earliest" and low or high)
+    return M.datetime(name == "Earliest" and low or high, date_format)
   elseif name == "Range" then
     return dates and (("%g s"):format((high - low) / 1000)) or (high - low)
   elseif name == "Median" then
@@ -91,7 +96,7 @@ local function aggregate(rows, property, name, value_at)
   return name == "Min" and low or high
 end
 
-function M.cells(view, columns, rows, groups, diagnostics, value_at)
+function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format)
   if view.summaries == nil then
     return
   end
@@ -110,7 +115,7 @@ function M.cells(view, columns, rows, groups, diagnostics, value_at)
     local name = view.summaries[column.property]
     cells[i] = ""
     if name then
-      local value = aggregate(rows, column.property, name, value_at)
+      local value = aggregate(rows, column.property, name, value_at, date_format)
       if value == nil then
         diagnostics[#diagnostics + 1] = ("unsupported summary %q for %s"):format(tostring(name), column.property)
       else

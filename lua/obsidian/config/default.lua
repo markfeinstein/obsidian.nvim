@@ -74,9 +74,11 @@ return {
   ---@field auto_open? boolean
 
   ---@class obsidian.config.BasesOpts
+  ---@field date_format? string
   ---@field inline? obsidian.config.BasesInlineOpts
   ---@field standalone? obsidian.config.BasesStandaloneOpts
   bases = {
+    date_format = "%Y-%m-%d %H:%M",
     inline = {
       enabled = false,
       debounce_ms = 120,

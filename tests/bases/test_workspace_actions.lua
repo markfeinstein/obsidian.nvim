@@ -407,4 +407,26 @@ T["refuses paths outside the vault, existing files or buffers and stale prompts"
   eq("status: open", vim.fn.readfile(paths["One.md"])[2])
 end
 
+T["applies the vault date format to cells, group headings and summaries"] = function()
+  child.lua [[Obsidian.opts.bases.date_format = "YYYY"]]
+  open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: table
+    order: [file.ctime]
+    groupBy: {property: file.ctime}
+    summaries: {file.ctime: Latest}
+]],
+    ["One.md"] = "# Task",
+  }
+  local year = os.date "%Y"
+  eq(
+    { year, year, "Latest: " .. year },
+    child.lua [[
+    local result = require("obsidian.bases.workspace").get(0).result
+    return { result.rows[1].cells[1], result.groups[1].label, result.summary_cells[1] }
+  ]]
+  )
+end
+
 return T

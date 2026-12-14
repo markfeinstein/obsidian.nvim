@@ -131,6 +131,8 @@ T["normalize"]["should merge and validate Bases rendering options"] = function()
   eq(7, opts.bases.inline.max_rows)
   eq(100, opts.bases.inline.max_width)
   eq(true, opts.bases.standalone.auto_open)
+  eq("%Y-%m-%d %H:%M", opts.bases.date_format)
+  eq(false, (pcall(normalize, { bases = { date_format = true } })))
 
   local ok, err = pcall(normalize, { bases = { inline = { debounce_ms = 0 } } })
   eq(false, ok)
