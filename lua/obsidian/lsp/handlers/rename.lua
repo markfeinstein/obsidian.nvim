@@ -1,7 +1,6 @@
 local obsidian = require "obsidian"
 local rename = require "obsidian.lsp.handlers._rename"
 
-local search = obsidian.search
 local log = obsidian.log
 local api = obsidian.api
 
@@ -31,14 +30,13 @@ return function(params, handler, _)
   end
 
   if target.kind == "note" and target.ref then
-    search.resolve_note_async(target.ref.target, function(notes)
-      -- TODO: pick note
-      if vim.tbl_isempty(notes) then
-        handler(nil, nil)
-        return
+    require("obsidian.note.rename_links").resolve_async(target.ref.target, source_path, workspace_dir, function(path)
+      if not path or not require("obsidian.util.fs").is_real_subpath(path, tostring(workspace_dir)) then
+        log.err "Missing or ambiguous rename target"
+        return handler(nil, nil)
       end
-      notes[1]:rename(new_name, { apply = false }, done)
-    end, { dir = workspace_dir, buf_dir = source_path ~= "" and vim.fs.dirname(source_path) or nil })
+      obsidian.Note.new(nil, nil, nil, obsidian.Path.new(path)):rename(new_name, { apply = false }, done)
+    end)
   else
     local opts = { apply = false }
     if target.kind == "block" then

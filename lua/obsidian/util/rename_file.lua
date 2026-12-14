@@ -11,6 +11,7 @@ local M = {}
 
 ---@class obsidian.rename.FileState
 ---@field root string
+---@field active_root string
 ---@field old_path string
 ---@field new_path string
 ---@field revision table?
@@ -33,7 +34,7 @@ end
 local function revision(path)
   local stat = vim.uv.fs_lstat(path)
   if stat and stat.type == "file" then
-    return { stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime }
+    return { dev = stat.dev, ino = stat.ino, size = stat.size, mtime = stat.mtime, ctime = stat.ctime }
   end
 end
 
@@ -47,7 +48,7 @@ end
 -- pending Bases edits; never save them to make a disk search current.
 local function dirty_reference(root, old_path)
   local name = Path.new(old_path)
-  local term = (name.suffix == ".md" and name.stem or name.name):lower()
+  local term = (filetypes.kind(old_path) == "note" and name.suffix ~= ".base" and name.stem or name.name):lower()
   for _, buf in ipairs(api.nvim_list_bufs()) do
     local path = api.nvim_buf_get_name(buf)
     if
@@ -80,6 +81,7 @@ function M.capture(old_path, new_path, bufnr)
   end
   return {
     root = tostring(require("obsidian.api").resolve_workspace_dir(old_path)),
+    active_root = tostring(Obsidian.dir),
     old_path = old_path,
     new_path = new_path,
     revision = revision(old_path),
@@ -91,6 +93,9 @@ end
 
 ---@param state obsidian.rename.FileState
 function M.check_source(state)
+  if state.active_root ~= tostring(Obsidian.dir) then
+    return "Active workspace changed during rename"
+  end
   if state.references_only then
     return
   end
@@ -111,7 +116,11 @@ function M.check_source(state)
   end
 end
 
-local function buffer_bytes(buf, lines)
+local function buffer_bytes(buf, lines, was_empty)
+  -- Neovim exposes both a zero-byte file and one blank line as { "" }.
+  if was_empty and #lines == 1 and lines[1] == "" then
+    return ""
+  end
   local bo = vim.bo[buf]
   local eol = bo.fileformat == "dos" and "\r\n" or "\n"
   return (bo.bomb and "\239\187\191" or "") .. table.concat(lines, eol) .. (bo.endofline and eol or "")
@@ -122,14 +131,24 @@ local function snapshot(path, root, matched_lines)
     return nil, "Missing or unsafe file: " .. path
   end
   local buf = vim.fn.bufadd(path)
+  if buf <= 0 then
+    return nil, "Cannot open rename participant: " .. path
+  end
   vim.fn.bufload(buf)
   local bo = vim.bo[buf]
-  if not matches(buf, path) or bo.modified or bo.readonly or not bo.modifiable or bo.buftype ~= "" then
+  if
+    not matches(buf, path)
+    or bo.modified
+    or bo.readonly
+    or not bo.modifiable
+    or bo.buftype ~= ""
+    or vim.fn.filewritable(path) ~= 1
+  then
     return nil, "Save or reload this file before renaming: " .. path
   end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
   local bytes = fs.read_file(path)
-  if buffer_bytes(buf, lines) ~= bytes and not (bytes == "" and #lines == 1 and lines[1] == "") then
+  if buffer_bytes(buf, lines, bytes == "") ~= bytes then
     return nil, "Buffer differs from disk: " .. path
   end
   for row, text in pairs(matched_lines or {}) do
@@ -187,9 +206,24 @@ function M.validate(state)
   end
 end
 
+-- Keep ordinary write notifications, but don't regenerate YAML or append a
+-- trailing newline to a targeted edit. RenameFile uses :saveas! internally.
+local function preserve_document(buf, path, apply)
+  local fixendofline = vim.bo[buf].fixendofline
+  vim.b[buf].obsidian_rename_destination = path
+  vim.bo[buf].fixendofline = false
+  local ok, failure = pcall(apply)
+  if api.nvim_buf_is_valid(buf) then
+    vim.b[buf].obsidian_rename_destination = nil
+    vim.bo[buf].fixendofline = fixendofline
+  end
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 -- The in-process LSP schedules delivery. Recheck at that boundary as well as
--- for direct callers. Neovim runs :saveas! for the source; its ID edit is
--- already in the WorkspaceEdit, so do not regenerate the rest of its YAML.
+-- for direct callers.
 ---@param state obsidian.rename.FileState
 ---@param apply fun()
 function M.run(state, apply)
@@ -198,19 +232,10 @@ function M.run(state, apply)
     return err
   end
   local source = not state.references_only and state.files[state.old_path]
-  local buf = source and source.buf
-  local fixendofline = buf and vim.bo[buf].fixendofline
-  if buf then
-    vim.b[buf].obsidian_rename_destination = state.new_path
-    vim.bo[buf].fixendofline = false
-  end
-  local ok, failure = pcall(apply)
-  if buf and api.nvim_buf_is_valid(buf) then
-    vim.b[buf].obsidian_rename_destination = nil
-    vim.bo[buf].fixendofline = fixendofline
-  end
-  if not ok then
-    error(failure, 0)
+  if source then
+    preserve_document(source.buf, state.new_path, apply)
+  else
+    apply()
   end
 end
 
@@ -236,18 +261,30 @@ local function apply_edit(state, edit, encoding)
   vim.lsp.util.apply_workspace_edit(edit, encoding or "utf-8")
   local old, new = state.old_path, state.new_path
   local source = not state.references_only and state.files[old]
-  if
-    not state.references_only
-    and (vim.uv.fs_lstat(old) or not revision(new) or (source and not matches(source.buf, new)))
-  then
-    error("Rename did not complete: " .. new, 0)
+  if not state.references_only then
+    local dest = revision(new)
+    if vim.uv.fs_lstat(old) or not dest or (source and not matches(source.buf, new)) then
+      error("Rename did not complete: " .. new, 0)
+    end
+    if not source then
+      -- Unloaded attachments are moved, never rewritten via :saveas.
+      local original = assert(state.revision)
+      if
+        dest.dev ~= original.dev
+        or dest.ino ~= original.ino
+        or dest.size ~= original.size
+        or not vim.deep_equal(dest.mtime, original.mtime)
+      then
+        error("Attachment changed during rename: " .. new, 0)
+      end
+    end
   end
   if source then
     local expected = vim.split(table.concat(source.lines, "\n"), "\n", { plain = true })
     if
       vim.bo[source.buf].modified
       or not vim.deep_equal(api.nvim_buf_get_lines(source.buf, 0, -1, false), expected)
-      or fs.read_file(new) ~= buffer_bytes(source.buf, expected)
+      or fs.read_file(new) ~= buffer_bytes(source.buf, expected, source.revision.size == 0)
     then
       error("Destination changed during rename: " .. new, 0)
     end
@@ -262,7 +299,18 @@ local function apply_edit(state, edit, encoding)
         error("Not writing changed references: " .. path, 0)
       end
       api.nvim_buf_call(file.buf, function()
-        vim.cmd "silent update"
+        -- Attachment writes historically initialize new, plain notes.
+        if
+          filetypes.is_attachment(old)
+          and filetypes.extension(path) ~= "base"
+          and not require("obsidian.document").get(file.buf).frontmatter
+        then
+          vim.cmd "silent update"
+        else
+          preserve_document(file.buf, path, function()
+            vim.cmd "silent update"
+          end)
+        end
       end)
     end
   end

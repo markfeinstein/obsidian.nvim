@@ -47,7 +47,7 @@ local initializeResult = {
             {
               scheme = "file",
               pattern = {
-                glob = "**/*.md",
+                glob = "**/*.{" .. table.concat(require("obsidian.filetypes").note_extensions, ",") .. "}",
                 matches = "file",
               },
             },

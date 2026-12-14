@@ -35,6 +35,17 @@ T["Obsidian rename pins the buffer and patches only the live ID"] = function()
   eq({ "---", "id: Renamed # keep", "# a", "# b", "# c", "---", "# Real heading", "Body" }, h.read(root / "Renamed.md"))
 end
 
+T["Note.save_to_buffer uses the live frontmatter span after it shrinks"] = function()
+  open({ ["First.md"] = "---\nid: First\n# stale\n# span\n---\n# Body\nLast line" }, "First.md")
+  child.lua [[
+    local note = require('obsidian.note').from_buffer(0)
+    vim.api.nvim_buf_set_lines(note.bufnr, 2, 4, false, {})
+    note.id = 'Renamed'
+    note:save_to_buffer()
+  ]]
+  eq({ "# Body", "Last line" }, child.api.nvim_buf_get_lines(0, -3, -1, false))
+end
+
 T["Obsidian rename inserts only one frontmatter block and keeps the last byte"] = function()
   local root = child.Obsidian.dir
   vim.fn.writefile({ "# Plain", "No newline" }, tostring(root / "Plain.md"), "b")
@@ -175,6 +186,30 @@ T["scheduled LSP rename rechecks the destination before handing off edits"] = fu
   )
   eq({ "taken" }, h.read(root / "Fresh.md"))
   eq({ "body" }, h.read(root / "First.md"))
+end
+
+T["attachment rename writes only matching clean references and leaves hidden drafts alone"] = function()
+  local root = child.Obsidian.dir
+  open(
+    { ["Draft.txt"] = "original", ["old.png"] = "image", ["Link.md"] = "---\nid: Link # keep\n---\n![[old.png]]" },
+    "Draft.txt"
+  )
+  local draft = child.api.nvim_get_current_buf()
+  child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+  child.cmd("edit " .. tostring(root / "Link.md"))
+  eq(
+    true,
+    h.child_await(
+      child,
+      [[
+    require('obsidian.attachment').rename('old.png', 'fresh', {}, function(err) done(err or true) end)
+  ]]
+    )
+  )
+  eq(true, child.api.nvim_get_option_value("modified", { buf = draft }))
+  eq({ "image" }, h.read(root / "fresh.png"))
+  eq({ "---", "id: Link # keep", "---", "![[fresh.png]]" }, h.read(root / "Link.md"))
+  eq({ "original" }, h.read(root / "Draft.txt"))
 end
 
 T["attachment rename refuses modified references and does not write unrelated files"] = function()

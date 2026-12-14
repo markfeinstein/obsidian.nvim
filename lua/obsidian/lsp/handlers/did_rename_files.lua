@@ -43,14 +43,20 @@ end
 ---@param dispatchers table
 local function rename_note(file, dispatchers)
   local new_path = vim_uri.to_fname(file.newUri)
-  local note = Note.from_file(new_path)
-  if not note then
+  local old_path = vim_uri.to_fname(file.oldUri)
+  if
+    require("obsidian.filetypes").kind(old_path) ~= "note" or Path.new(old_path).suffix ~= Path.new(new_path).suffix
+  then
+    return
+  end
+  local ok, note = pcall(Note.from_file, new_path)
+  if not ok or not note then
     return
   end
 
-  local new_name = vim.fs.basename(new_path):gsub("%.md$", "")
+  local new_name = Path.new(new_path).stem
   note:build_rename_edit(new_name, {
-    old_path = vim_uri.to_fname(file.oldUri),
+    old_path = old_path,
     new_path = new_path,
     include_file_rename = false,
     dir = api.resolve_workspace_dir(new_path),

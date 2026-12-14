@@ -16,7 +16,7 @@ T["initialize advertises didRenameFiles file operation support"] = function()
   ]]
 
   eq("file", child.lua_get "did_rename_file_filter.scheme")
-  eq("**/*.md", child.lua_get "did_rename_file_filter.pattern.glob")
+  eq("**/*.{md,markdown,qmd,base}", child.lua_get "did_rename_file_filter.pattern.glob")
   eq("file", child.lua_get "did_rename_file_filter.pattern.matches")
   eq("file", child.lua_get "did_rename_folder_filter.scheme")
   eq("**", child.lua_get "did_rename_folder_filter.pattern.glob")

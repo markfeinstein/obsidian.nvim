@@ -222,7 +222,7 @@ local Note = {}
 
 ---@class (exact) obsidian.note.RenameOpts
 ---@field old_path? string Existing path to rename from. Defaults to `note.path`.
----@field new_path? string Destination path. Defaults to sibling path using `new_name .. ".md"`.
+---@field new_path? string Destination path. Defaults to a sibling with the original extension.
 ---@field include_file_rename? boolean Include a file rename operation in the generated edit. Defaults to true.
 ---@field include_stem_refs? boolean Update stem-only references. Defaults to true.
 ---@field dir? string|obsidian.Path Workspace directory used to find references.
@@ -860,7 +860,9 @@ Note.get_reference_paths = function(self, opts)
 
   if self.path then
     table.insert(raw_refs, self.path.name)
-    table.insert(raw_refs, self.path.stem)
+    if self.path.suffix ~= ".base" then
+      table.insert(raw_refs, self.path.stem)
+    end
   else
     return raw_refs
   end
@@ -868,8 +870,10 @@ Note.get_reference_paths = function(self, opts)
   local relpath = self.path:vault_relative_path()
   if relpath then
     table.insert(raw_refs, relpath)
-    local no_suffix_relpath = relpath:gsub(".md", "")
-    table.insert(raw_refs, no_suffix_relpath)
+    if self.path.suffix ~= ".base" then
+      local no_suffix_relpath = relpath:gsub("%.[^./]+$", "")
+      table.insert(raw_refs, no_suffix_relpath)
+    end
   end
 
   vim.list.unique(raw_refs)

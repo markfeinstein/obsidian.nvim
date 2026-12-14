@@ -35,7 +35,13 @@ end
 ---@return string? err
 local function new_attachment_path(old_path, new_name)
   new_name = vim.trim(new_name)
-  if new_name == "" or new_name == "." or new_name == ".." or new_name:find "[/\\]" then
+  if
+    not util.is_valid_filename(new_name)
+    or util.contains_invalid_characters(new_name)
+    or new_name:find "[/\\%c]"
+    or vim.startswith(new_name, ".")
+    or new_name == ""
+  then
     return nil, "Invalid attachment name"
   end
   if not new_name:match "%.[^./]+$" then
@@ -104,7 +110,7 @@ end
 
 ---@param old_path obsidian.Path
 ---@param new_path obsidian.Path
----@param callback fun(edit: lsp.WorkspaceEdit, meta: obsidian.attachment.RenameMeta, lines: obsidian.rename.MatchedLines)
+---@param callback fun(edit: lsp.WorkspaceEdit?, meta: obsidian.attachment.RenameMeta?, lines: obsidian.rename.MatchedLines?, err: string?)
 local function build_edit(old_path, new_path, callback)
   local old_basename = assert(old_path.name, "attachment has no basename")
   attachment._find_async(old_basename, { filename = tostring(old_path) }, function(attachments)
@@ -123,8 +129,11 @@ local function build_edit(old_path, new_path, callback)
       function(match)
         matches[#matches + 1] = match
       end,
-      function()
+      function(code)
         vim.schedule(function()
+          if code ~= 0 and code ~= 1 then
+            return callback(nil, nil, nil, "Attachment reference search failed")
+          end
           local refs = require "obsidian.parse.refs"
           local files = {}
           local file_order = {}
@@ -217,6 +226,10 @@ function M.rename(src, new_name, opts, callback)
     return fail("callback is required when rename opts.apply is false", nil)
   end
 
+  if not opts.filename then
+    local buf = opts.bufnr and opts.bufnr ~= 0 and opts.bufnr or vim.api.nvim_get_current_buf()
+    opts = vim.tbl_extend("force", opts, { bufnr = buf, filename = vim.api.nvim_buf_get_name(buf) })
+  end
   attachment._resolve_async(src, opts, function(path, resolve_err)
     if not path then
       return fail(resolve_err or "Failed to resolve attachment", callback)
@@ -238,7 +251,10 @@ function M.rename(src, new_name, opts, callback)
     if source_err then
       return fail(source_err, callback)
     end
-    build_edit(old_path, new_path, function(edit, meta, matched_lines)
+    build_edit(old_path, new_path, function(edit, meta, matched_lines, search_err)
+      if not edit or not meta or not matched_lines then
+        return fail(search_err or "Cannot prepare attachment rename", callback)
+      end
       local failure = guard.prepare(state, meta, matched_lines) or guard.finish(state, edit, meta, opts, callback)
       if failure then
         return fail(failure, callback)
