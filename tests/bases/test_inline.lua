@@ -348,6 +348,70 @@ T["keeps the selection in the same Base when two embeds share a line and result 
   eq(true, child.lua_get "vim.fn.line('.') > vim.fn.line('$') / 2")
 end
 
+for _, hide in ipairs { "edit", "tabedit" } do
+  T["defers hidden inline work and refreshes once with the pinned context after " .. hide] = function()
+    local files = open_queue "![[Queue.base]]"
+    child.lua [[
+Obsidian.opts.bases.inline.debounce_ms = 30
+item = inline.at_cursor()
+serial = item.query.serial
+]]
+    child.cmd(hide .. " " .. vim.fn.fnameescape(files["A.md"]))
+    child.lua [[
+vim.api.nvim_buf_set_lines(0, 1, 2, false, { "status: changed" })
+for _ = 1, 3 do vim.api.nvim_exec_autocmds("TextChangedI", { buffer = 0 }) end
+vim.api.nvim_buf_set_lines(state.buf, -1, -1, false, { "new context" })
+vim.api.nvim_exec_autocmds("TextChanged", { buffer = state.buf })
+vim.wait(120)
+]]
+    eq(true, child.lua_get "state.dirty and not state.timer and item.query.serial == serial")
+    child.cmd(hide == "edit" and "buffer #" or "tabprevious")
+    h.child_wait(
+      child,
+      [[
+return item.result.groups[1].label == "changed" and panel.floats[source] ~= nil
+]],
+      { desc = "current result after returning to dashboard" }
+    )
+    eq(files["Dashboard.md"], child.lua_get "item.query.context.path")
+    eq(true, child.lua_get "item.query.context.revision == vim.api.nvim_buf_get_changedtick(state.buf)")
+    child.type_keys("<CR>", "q")
+    child.lua [[vim.wait(120)]]
+    eq(true, child.lua_get "item.query.serial == serial + 1 and not state.dirty")
+  end
+end
+
+for _, event in ipairs { "created", "renamed" } do
+  T["retries an unresolved embed on a matching " .. event .. " event"] = function()
+    use_real_worker()
+    local files = h.child_mock_vault_contents(child, { ["Note.md"] = "![[Later.base#New]]" })
+    child.lua [[Obsidian.opts.bases.inline.enabled = true; vim.cmd.runtime "plugin/obsidian.lua"]]
+    child.cmd("edit " .. vim.fn.fnameescape(files["Note.md"]))
+    child.lua [[
+inline = require "obsidian.bases.inline"
+state = inline.get(0)
+item = inline.at_cursor()
+assert(item.error:find("Base not found", 1, true))
+watch = require "obsidian.lsp.watchfiles"
+watch.handle { { type = "created", path = tostring(Obsidian.dir / "Other.base") } }
+assert(not state.timer)
+]]
+    local target = child.Obsidian.dir / "Later.base"
+    h.write("views:\n  - type: table\n    name: New", target)
+    child.lua(
+      [[
+local kind, path = ...
+watch.handle { kind == "created" and { type = kind, path = path }
+  or { type = kind, old_path = path .. ".old", new_path = path } }
+]],
+      { event, tostring(target) }
+    )
+    h.child_wait(child, [[return item.result and item.result.status == "ready"]], { desc = "newly resolved Base" })
+    eq("New", child.lua_get "item.result.view_name")
+    eq(true, child.lua_get [[#vim.lsp.get_clients({ name = "obsidian-ls", bufnr = state.panels[0].buf }) > 0]])
+  end
+end
+
 T["refreshes from unsaved vault data and distinguishes empty and unsupported results"] = function()
   use_real_worker()
   local files = h.child_mock_vault_contents(child, {
@@ -392,7 +456,7 @@ return statuses.Status == "ready" and statuses.Empty == "ready" and statuses.Bro
   eq(true, text:find("No results", 1, true) ~= nil)
   eq(true, text:find("nonexistentFunction", 1, true) ~= nil)
 
-  child.cmd("edit " .. vim.fn.fnameescape(files["Status.base"]))
+  child.cmd("split " .. vim.fn.fnameescape(files["Status.base"]))
   local definition_buf = child.api.nvim_get_current_buf()
   child.api.nvim_buf_set_lines(definition_buf, 0, 1, false, { [[filters: 'status == "done"']] })
   child.api.nvim_exec_autocmds("TextChanged", { buffer = definition_buf })

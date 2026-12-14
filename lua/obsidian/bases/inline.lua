@@ -25,6 +25,7 @@ end
 ---@field first_line integer?
 ---@field anchor_row integer
 ---@field spec table|nil
+---@field missing_name string?
 ---@field error string|nil
 ---@field query obsidian.bases.Query|nil
 ---@field query_key string|nil
@@ -54,6 +55,9 @@ end
 ---@field timer uv.uv_timer_t|nil
 ---@field generation integer
 ---@field tick integer?
+---@field scope obsidian.bases.VaultScope?
+---@field dirty boolean?
+---@field rescan boolean?
 
 local function opts()
   local configured = Obsidian and Obsidian.opts and Obsidian.opts.bases
@@ -70,6 +74,11 @@ local function context_revision(path)
     return 0
   end
   return table.concat({ stat.mtime.sec, stat.mtime.nsec, stat.size }, ":")
+end
+
+-- bufwinid only considers the current tab, including non-current splits.
+local function visible(state)
+  return vim.fn.bufwinid(state.buf) ~= -1
 end
 
 local function inline_width(buf)
@@ -260,7 +269,7 @@ local function install_panel_actions(panel)
   end, vim.tbl_extend("force", opts_, { desc = "Bases inline: return to note" }))
 end
 
-local function create_panel(state, anchor, root)
+local function create_panel(state, anchor)
   local buf = vim.api.nvim_create_buf(false, true)
   pcall(vim.api.nvim_buf_set_name, buf, ("obsidian-bases-inline://%d/%d"):format(state.buf, anchor))
   vim.bo[buf].buftype = "nofile"
@@ -282,8 +291,8 @@ local function create_panel(state, anchor, root)
   state.panels[anchor] = panel
   panels_by_buf[buf] = panel
   install_panel_actions(panel)
-  if root then
-    require("obsidian.lsp").start(buf, { root_dir = root })
+  if state.scope then
+    require("obsidian.lsp").start(buf, { root_dir = state.scope.vault })
   end
   return panel
 end
@@ -463,7 +472,7 @@ local function draw(state)
   if states[state.buf] ~= state or not vim.api.nvim_buf_is_valid(state.buf) then
     return
   end
-  if not state.enabled or not vim.api.nvim_buf_is_loaded(state.buf) then
+  if not state.enabled or not vim.api.nvim_buf_is_loaded(state.buf) or not visible(state) then
     return
   end
 
@@ -481,7 +490,6 @@ local function draw(state)
       return left.range.start_col < right.range.start_col
     end)
     local lines = { width = width }
-    local root
     for index, item in ipairs(items) do
       if index > 1 then
         append_line(lines, "", "Normal")
@@ -498,11 +506,10 @@ local function draw(state)
           end
         end
       end
-      root = root or (item.spec and item.spec.scope and item.spec.scope.vault or nil)
     end
     if #lines > 0 and line_count > 0 then
       local safe_anchor = math.min(anchor, line_count - 1)
-      local panel = state.panels[anchor] or create_panel(state, anchor, root)
+      local panel = state.panels[anchor] or create_panel(state, anchor)
       panel.anchor_row = safe_anchor
       render_panel(panel, lines)
       local mark = panel.mark and vim.api.nvim_buf_get_extmark_by_id(state.buf, namespace, panel.mark, {})
@@ -606,14 +613,39 @@ local function refresh_item(state, item)
   starting = false
 end
 
+local function cancel_timer(state)
+  if state.timer then
+    state.timer:stop()
+    state.timer:close()
+    state.timer = nil
+  end
+end
+
+local function missing_name(buf, range)
+  local embeds = require "obsidian.parse.embeds"
+  local text = vim.api.nvim_buf_get_text(buf, range.start_row, range.start_col, range.end_row, range.end_col, {})[1]
+  local match = embeds.find(text)[1]
+  if match then
+    local path = embeds.target_parts(match.target)
+    return vim.fs.basename(require("obsidian.compat").uri.decode(vim.trim(path))):lower()
+  end
+end
+
 local function refresh_now(state, rescan)
   if states[state.buf] ~= state or not state.enabled or not vim.api.nvim_buf_is_valid(state.buf) then
     return
   end
+  cancel_timer(state)
+  rescan = rescan or state.rescan
+  if not visible(state) then
+    state.dirty, state.rescan = true, rescan
+    return
+  end
+  state.dirty, state.rescan = false, false
   state.generation = state.generation + 1
   local previous = state.items
   local next_items = {}
-  local invalidated = {}
+  local scope
 
   for _, discovered in ipairs(base_embed.discover(state.buf)) do
     local item = previous[discovered.key]
@@ -627,15 +659,24 @@ local function refresh_now(state, rescan)
     item.range = discovered.range
     item.anchor_row = discovered.anchor_row
     item.spec = discovered.spec
+    item.missing_name = not item.spec and discovered.kind == "linked" and missing_name(state.buf, item.range) or nil
     item.error = discovered.error
     next_items[item.key] = item
-    if rescan and item.spec and not invalidated[item.spec.scope.vault] then
-      invalidated[item.spec.scope.vault] = true
-      all_files.invalidate(vault_scope.index_opts(item.spec.scope))
-    end
+    scope = scope or (item.spec and item.spec.scope)
   end
 
   state.items = next_items
+  if rescan and scope then
+    all_files.invalidate(vault_scope.index_opts(scope))
+  end
+  if not scope and next(next_items) then
+    local source = vim.api.nvim_buf_get_name(state.buf)
+    local captured = vault_scope.capture(source)
+    if captured and vault_scope.contains(captured, source, { allow_missing = true }) then
+      scope = captured
+    end
+  end
+  state.scope = scope
   state.tick = vim.api.nvim_buf_get_changedtick(state.buf)
   for key, item in pairs(previous) do
     if not next_items[key] then
@@ -652,9 +693,10 @@ local function schedule_refresh(state)
   if states[state.buf] ~= state or not state.enabled then
     return
   end
-  if state.timer then
-    state.timer:stop()
-    state.timer:close()
+  cancel_timer(state)
+  if not visible(state) then
+    state.dirty = true
+    return
   end
   local timer
   timer = vim.defer_fn(function()
@@ -667,21 +709,38 @@ local function schedule_refresh(state)
   state.timer = timer
 end
 
-local function event_affects_state(state, path)
-  if path == "" then
+local function events_affect_state(state, events)
+  if not state.scope then
     return false
   end
   for _, item in pairs(state.items) do
-    if item.spec and vault_scope.contains_lexically(item.spec.scope, path) then
-      return true
+    if item.spec then
+      return vault_scope.events_affect(state.scope, events)
+    end
+    -- Unresolved links have no query inputs yet. Retry on a potential
+    -- target (including shortest-path links), not every vault keystroke.
+    if item.missing_name then
+      for _, event in ipairs(events) do
+        local path = event.new_path or event.path
+        if
+          path
+          and vim.fs.basename(path):lower() == item.missing_name
+          and vault_scope.contains_lexically(state.scope, path)
+        then
+          return true
+        end
+      end
     end
   end
-  local source = vim.api.nvim_buf_get_name(state.buf)
-  if source ~= "" then
-    local scope = vault_scope.capture(source)
-    return scope and vault_scope.contains_lexically(scope, path) or false
-  end
   return false
+end
+
+local function resume(state)
+  if state.dirty or state.tick ~= vim.api.nvim_buf_get_changedtick(state.buf) then
+    refresh_now(state, false)
+  else
+    draw(state)
+  end
 end
 
 local function ensure_global_lifecycle()
@@ -700,6 +759,8 @@ local function ensure_global_lifecycle()
       pattern = { "*.md", "*.markdown", "*.qmd", "*.base", "types.json" },
       callback = function(args)
         local path = vim.api.nvim_buf_get_name(args.buf)
+        local events = { { path = path } }
+        local changed = args.event == "TextChanged" or args.event == "TextChangedI"
         for _, buf in ipairs(state_buffers()) do
           local state = states[buf]
           if state then
@@ -708,7 +769,13 @@ local function ensure_global_lifecycle()
               and (args.event == "BufUnload" or args.event == "BufDelete" or args.event == "BufWipeout")
             then
               M.detach(state.buf)
-            elseif args.buf == state.buf or event_affects_state(state, path) then
+            elseif args.buf == state.buf then
+              -- TextChanged can follow BufWinEnter for an edit made while
+              -- hidden. The resumed query already includes that revision.
+              if not changed or state.tick ~= vim.api.nvim_buf_get_changedtick(state.buf) then
+                schedule_refresh(state)
+              end
+            elseif path ~= "" and events_affect_state(state, events) then
               schedule_refresh(state)
             end
           end
@@ -720,7 +787,17 @@ local function ensure_global_lifecycle()
       callback = function(args)
         local state = states[args.buf]
         if state then
-          draw(state)
+          resume(state)
+        end
+      end,
+    })
+    vim.api.nvim_create_autocmd("TabEnter", {
+      group = global_group,
+      callback = function()
+        for _, state in pairs(states) do
+          if visible(state) then
+            resume(state)
+          end
         end
       end,
     })
@@ -761,11 +838,8 @@ local function ensure_global_lifecycle()
   end
   unregister_watchfiles = watchfiles.register_handler(function(events)
     for _, state in pairs(states) do
-      for _, item in pairs(state.items) do
-        if item.spec and vault_scope.events_affect(item.spec.scope, events) then
-          schedule_refresh(state)
-          break
-        end
+      if events_affect_state(state, events) then
+        schedule_refresh(state)
       end
     end
   end)
@@ -815,10 +889,7 @@ function M.detach(buf)
     return
   end
   states[buf] = nil
-  if state.timer then
-    state.timer:stop()
-    state.timer:close()
-  end
+  cancel_timer(state)
   for _, item in pairs(state.items) do
     dispose_item(item)
   end
