@@ -196,6 +196,25 @@ T["shortest targets"]["exclude ignored internal and outside-real-vault fallback 
   eq(true, err:find("not found", 1, true) ~= nil)
 end
 
+T["shortest targets"]["recheck real paths on cached symlinks and isolate ignore scopes"] = function()
+  local target = base_file "A/Projects.base"
+  local link = root .. "/Notes/Projects.base"
+  local source = root .. "/Home.md"
+  assert(vim.uv.fs_symlink(target, link))
+  local function resolve()
+    return resolver.resolve("Projects.base", { source_path = source })
+  end
+  eq("Active", resolve().load().view_name)
+  Obsidian.opts.file.ignore_filters = { "Notes/**" }
+  eq(target, resolve().path)
+  vim.fn.delete(link)
+  assert(vim.uv.fs_symlink(base_file("Outside.base", outside), link))
+  Obsidian.opts.file.ignore_filters = { "private/**" }
+  eq(target, resolve().path)
+  Obsidian.opts.file.ignore_filters = { "A/**" }
+  eq(nil, resolve())
+end
+
 T["shortest targets"]["do not redirect explicit relative or absolute targets"] = function()
   base_file "Area/Projects.base"
   base_file "Projects.base"
@@ -230,6 +249,7 @@ T["shortest targets"]["bound fallback searches without accepting a partial match
   eq(true, ok)
   eq(nil, spec)
   eq(true, err:find("timed out", 1, true) ~= nil)
+  eq(root .. "/Area/Projects.base", resolver.resolve("Projects.base", { source_path = root .. "/Notes/Home.md" }).path)
 end
 
 return T

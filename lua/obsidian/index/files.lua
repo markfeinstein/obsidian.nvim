@@ -319,6 +319,17 @@ local index = volatile.vault_index {
   end,
 }
 
+-- Raw Base completion can warm this index before a new .base exists and
+-- before the filename index is even loaded. Apply the local write to each
+-- matching snapshot without waiting for (or requiring) a file watcher.
+vim.api.nvim_create_autocmd("BufWritePost", {
+  group = vim.api.nvim_create_augroup("obsidian.index.files", { clear = true }),
+  pattern = "*.[bB][aA][sS][eE]",
+  callback = function(args)
+    index:handle { { type = "changed", path = args.match } }
+  end,
+})
+
 local function current_context(opts)
   opts = opts or {}
   local configured_vault = normalize(opts.vault or tostring(Obsidian.dir))

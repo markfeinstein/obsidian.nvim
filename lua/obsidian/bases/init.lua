@@ -60,29 +60,7 @@ local function complete_paths(query)
     return {}
   end
 
-  local included = require("obsidian.index.files").path_filter(vault_scope.index_opts(scope))
-  local values = {}
-  for relative, kind in
-    vim.fs.dir(scope.vault, {
-      depth = 2147483647,
-      skip = function(directory)
-        return included(vim.fs.joinpath(scope.vault, directory))
-      end,
-    })
-  do
-    local lower = relative:lower()
-    if (kind == "file" or kind == "link") and vim.endswith(lower, ".base") and lower:find(query, 1, true) then
-      local path = vim.fs.joinpath(scope.vault, relative)
-      local stat = vim.uv.fs_stat(path)
-      if stat and stat.type == "file" and included(path) then
-        values[#values + 1] = relative
-        if #values == MAX_COMPLETIONS then
-          break
-        end
-      end
-    end
-  end
-  return values
+  return require("obsidian.bases.paths").complete(scope, query, MAX_COMPLETIONS)
 end
 
 ---@param query string|nil

@@ -738,6 +738,14 @@ local function missing_name(buf, range)
   end
 end
 
+local function source_scope(buf)
+  local source = vim.api.nvim_buf_get_name(buf)
+  local scope = vault_scope.capture(source)
+  if scope and vault_scope.contains(scope, source, { allow_missing = true }) then
+    return scope
+  end
+end
+
 local function refresh_now(state, rescan)
   if states[state.buf] ~= state or not state.enabled or not vim.api.nvim_buf_is_valid(state.buf) then
     return
@@ -754,6 +762,14 @@ local function refresh_now(state, rescan)
   local next_items = {}
   local scope
 
+  -- Retry even missing/ambiguous links against disk, before resolving them.
+  if rescan then
+    local captured = source_scope(state.buf)
+    if captured then
+      all_files.invalidate(vault_scope.index_opts(captured))
+      require("obsidian.bases.paths").invalidate(captured)
+    end
+  end
   for _, discovered in ipairs(base_embed.discover(state.buf, previous)) do
     local item = previous[discovered.key]
     -- A shortest-path link can resolve to a different definition even
@@ -783,15 +799,8 @@ local function refresh_now(state, rescan)
   end
 
   state.items = next_items
-  if rescan and scope then
-    all_files.invalidate(vault_scope.index_opts(scope))
-  end
   if not scope and next(next_items) then
-    local source = vim.api.nvim_buf_get_name(state.buf)
-    local captured = vault_scope.capture(source)
-    if captured and vault_scope.contains(captured, source, { allow_missing = true }) then
-      scope = captured
-    end
+    scope = source_scope(state.buf)
   end
   state.scope = scope
   state.tick = vim.api.nvim_buf_get_changedtick(state.buf)
@@ -836,17 +845,8 @@ local function events_affect_state(state, events)
     end
     -- Unresolved links have no query inputs yet. Retry on a potential
     -- target (including shortest-path links), not every vault keystroke.
-    if item.missing_name then
-      for _, event in ipairs(events) do
-        local path = event.new_path or event.path
-        if
-          path
-          and vim.fs.basename(path):lower() == item.missing_name
-          and vault_scope.contains_lexically(state.scope, path)
-        then
-          return true
-        end
-      end
+    if item.missing_name and require("obsidian.bases.paths").events_affect(state.scope, events, item.missing_name) then
+      return true
     end
   end
   return false

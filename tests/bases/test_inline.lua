@@ -701,6 +701,26 @@ T["does not carry verified rows to a different file reached by the same shortest
   eq(true, child.lua_get [[inline.at_cursor().error:find("invalid Base definition", 1, true) ~= nil]])
 end
 
+T["manual refresh rediscovers short paths before evaluating even if all were missing"] = function()
+  local files = h.child_mock_vault_contents(child, { ["Note.md"] = "![[Later.base]]" })
+  child.lua [[
+Obsidian.opts.bases.inline.enabled = true
+require("obsidian.lsp.watchfiles").handle = function() return {} end
+vim.cmd.runtime "plugin/obsidian.lua"
+]]
+  child.cmd("edit " .. vim.fn.fnameescape(files["Note.md"]))
+  child.lua [[inline = require "obsidian.bases.inline"]]
+  eq(true, child.lua_get [[inline.at_cursor().error:find("not found", 1, true) ~= nil]])
+  local definition = "views:\n  - name: Added"
+  h.child_mock_vault_contents(child, { ["Nested/Later.base"] = definition })
+  child.cmd "Obsidian bases-inline refresh"
+  h.child_wait(child, [[local r = inline.at_cursor().result; return r and r.status == "ready"]], { desc = "new Base" })
+  h.child_mock_vault_contents(child, { ["Other/Later.base"] = definition })
+  child.cmd "Obsidian bases-inline refresh"
+  eq(true, child.lua_get [[inline.at_cursor().error:find("ambiguous", 1, true) ~= nil]])
+  eq(vim.NIL, child.lua_get "inline.at_cursor().result")
+end
+
 T["renders missing evaluator backends as diagnostics instead of empty results"] = function()
   local files = h.child_mock_vault_contents(child, {
     ["Backend.base"] = "views:\n  - type: table\n    name: Backend",

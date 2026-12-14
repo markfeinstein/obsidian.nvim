@@ -16,7 +16,7 @@ local function is_base(path)
   return filetypes.extension(path) == "base"
 end
 
-local function resolve_shortest(target, scope)
+local function resolve_shortest(target, scope, included)
   -- Absolute and explicitly relative paths must not silently fall back to a
   -- different file elsewhere. Shortest paths may contain a directory suffix.
   if Path.new(target):is_absolute() then
@@ -28,36 +28,7 @@ local function resolve_shortest(target, scope)
     end
   end
 
-  local included = require("obsidian.index.files").path_filter(vault_scope.index_opts(scope))
-  local suffix = "/" .. vim.fs.normalize(target):gsub("\\", "/"):lower()
-  local deadline = vim.uv.hrtime() + 1000 * 1000000
-  local found, found_real
-  -- Discover filenames only, without building/parsing the all-files index just
-  -- to resolve an embed. Bound cold searches and fail closed on ambiguity.
-  for relative, kind in
-    vim.fs.dir(scope.vault, {
-      depth = 2147483647,
-      skip = function(directory)
-        return included(vim.fs.joinpath(scope.vault, directory))
-      end,
-    })
-  do
-    if vim.uv.hrtime() >= deadline then
-      return nil, "Base lookup timed out; use a vault-relative path: " .. target
-    end
-    if (kind == "file" or kind == "link") and vim.endswith("/" .. relative:lower(), suffix) then
-      local path = vim.fs.joinpath(scope.vault, relative)
-      local stat = vim.uv.fs_stat(path)
-      if stat and stat.type == "file" and included(path) then
-        local real = vim.uv.fs_realpath(path)
-        if found and real ~= found_real then
-          return nil, "Base target is ambiguous; use a vault-relative path: " .. target
-        end
-        found, found_real = path, real
-      end
-    end
-  end
-  return found
+  return require("obsidian.bases.paths").shortest(scope, target, included)
 end
 
 local function resolve_path(target, source_path, scope)
@@ -103,7 +74,7 @@ local function resolve_path(target, source_path, scope)
   if outside then
     return nil, "Base target is outside the vault: " .. target
   end
-  local shortest, shortest_err = resolve_shortest(target, scope)
+  local shortest, shortest_err = resolve_shortest(target, scope, included)
   if shortest or shortest_err then
     return shortest, shortest_err
   end
