@@ -318,7 +318,7 @@ M.register("bases-inline", {
   complete = function(arg)
     return vim.tbl_filter(function(value)
       return vim.startswith(value, arg)
-    end, { "toggle", "focus", "refresh", "enable", "disable" })
+    end, { "toggle", "focus", "refresh", "enable", "disable", "collapse", "expand", "reset" })
   end,
 })
 
