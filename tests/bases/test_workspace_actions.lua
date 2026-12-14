@@ -485,4 +485,41 @@ T["can switch away from a removed named view without reopening the workspace"] =
   eq("current", child.lua_get [[require("obsidian.bases.workspace").get(0).result.freshness]])
 end
 
+for _, expr in ipairs { 'link("Target", "Owner")', "owner" } do
+  T["keeps display and destination of " .. expr] = function()
+    local paths = open {
+      ["Tasks.base"] = ([[filters: 'file.name == "Task"'
+formulas:
+  jump: '%s'
+views:
+  - type: table
+    order: [formula.jump]
+]]):format(expr),
+      ["Task.md"] = "---\nowner: '[[Target|Owner]]'\n---",
+      ["Target.md"] = "correct",
+    }
+    eq("Owner", child.lua_get [[require("obsidian.bases.workspace").get(0).result.rows[1].cells[1] ]])
+    child.type_keys "<CR>"
+    h.child_wait_for_buf_name(child, paths["Target.md"])
+  end
+end
+
+T["never opens the row or guesses a destination for an ambiguous formula link"] = function()
+  open {
+    ["Tasks.base"] = [[filters: 'file.name == "Task"'
+formulas:
+  jump: 'link("Target")'
+views:
+  - type: table
+    order: [formula.jump]
+]],
+    ["Task.md"] = "task",
+    ["A/Target.md"] = "first",
+    ["B/Target.md"] = "second",
+  }
+  local buf = child.api.nvim_get_current_buf()
+  child.type_keys "<CR>"
+  eq(buf, child.api.nvim_get_current_buf())
+end
+
 return T

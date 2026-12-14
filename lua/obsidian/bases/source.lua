@@ -226,6 +226,7 @@ local function enrich_outgoing(row, lookup, vault)
       local target_path = resolve_target(outgoing.target or "", row.file.path, lookup, outgoing.kind)
       local link = {
         path = outgoing.target,
+        kind = outgoing.kind,
         resolvedPath = target_path and relative_path(target_path, vault) or nil,
       }
       if target_path then

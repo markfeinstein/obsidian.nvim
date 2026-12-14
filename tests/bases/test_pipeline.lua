@@ -274,4 +274,66 @@ T["formats timestamps only for display and summarizes typed values after limitin
   eq({ "Filled: 2", "Earliest: " .. stamp, "Sum: 5", "Average: 5", "Checked: 1", "Unique: 1" }, result.summary_cells)
 end
 
+T["does not let a Markdown link override a same-spelling wiki property"] = function()
+  vim.fn.mkdir(root .. "/Nested")
+  write("Target.md", { "root" })
+  write("Nested/Target.md", { "sibling" })
+  write("Nested/Source.md", { "---", 'owner: "[[Target.md]]"', "---", "[sibling](Target.md)" })
+  local result = evaluate {
+    [[filters: 'file.name == "Source"']],
+    "formulas:",
+    "  jump: owner",
+    "  path: owner.asFile().path",
+    "views:",
+    "  - type: table",
+    "    order: [formula.jump, formula.path]",
+  }
+  local row = result.rows[1]
+  eq("Target.md", row.formulas.path)
+  eq("Target.md", row.formula_links["formula.jump"].targets[1].path)
+end
+
+T["computed links use folded exact paths before aliases and never invent attachment stems"] = function()
+  vim.fn.mkdir(root .. "/Nested")
+  write("target.md", { "root" })
+  write("Nested/Target.md", { "sibling" })
+  write("Cover.png", { "attachment" })
+  write("Nested/Source.md", { "[[Target]]", "[[Cover]]" })
+  local result = evaluate {
+    [[filters: 'file.name == "Source"']],
+    "formulas:",
+    [[  jump: 'link("Target")']],
+    [[  match: 'file.hasLink("Target")']],
+    [[  absent: 'link("Cover").asFile() == null']],
+    [[  cover: 'link("Cover.png").asFile().path']],
+    [[  sibling: 'link("./Target").asFile().path']],
+    [[  root: 'link("/Target").asFile().path']],
+    "views:",
+    "  - type: table",
+    "    order: [formula.match, formula.absent, formula.cover, formula.sibling, formula.root, formula.jump]",
+  }
+  local row = result.rows[1]
+  eq({ "true", "true", "Cover.png", "Nested/Target.md", "target.md", "Target" }, row.cells)
+  eq("target.md", row.formula_links["formula.jump"].targets[1].path)
+end
+
+T["hasLink respects the index even when a relative target looks like another root file"] = function()
+  vim.fn.mkdir(root .. "/Nested")
+  write("Target.md", { "root" })
+  write("Nested/Target.md", { "sibling" })
+  write("Nested/Source.md", { "[sibling](Target.md)", "[missing](/Source.md)" })
+  local result = evaluate {
+    [[filters: 'file.name == "Source"']],
+    "formulas:",
+    [[  root: 'file.hasLink(file("Target.md"))']],
+    [[  sibling: 'file.hasLink(file("Nested/Target.md"))']],
+    [[  missing: 'file.links[1].asFile() == null']],
+    [[  self: 'file.hasLink(file)']],
+    "views:",
+    "  - type: table",
+    "    order: [formula.root, formula.sibling, formula.missing, formula.self]",
+  }
+  eq({ "false", "true", "true", "false" }, result.rows[1].cells)
+end
+
 return T

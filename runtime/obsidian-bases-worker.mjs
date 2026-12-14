@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import readline from "node:readline";
 import {
   compatibilityProfile,
@@ -11,6 +12,8 @@ import {
   isTruthy,
   normalizeFrontmatterProperties,
   normalizeFrontmatterValue,
+  nullValue,
+  stringifyValue,
   toPlain,
 } from "obsidian-bases-expression";
 
@@ -39,6 +42,37 @@ class CheckedEvaluator extends Evaluator {
     if (name === "file") return fileValue(this.context.file);
     if (name === "this") return fileValue(this.context.thisFile ?? this.context.file);
     return super.resolveIdentifier(name, scope);
+  }
+
+  // The pinned evaluator scans all files (including suffixes) on a miss
+  // and checks raw link text before resolved paths. An indexed miss is final.
+  resolveLinkPath(target) {
+    return indexedLinkPath(target, this.context.file.path, this.context.linkResolutions);
+  }
+
+  fileObject(file) {
+    const known = this.context.byPath.get(file.path);
+    return known ? fileValue(known) : nullValue();
+  }
+
+  linkResolvedPath(link) {
+    if (link.external) return null;
+    if (Object.hasOwn(link, "resolvedPath")) return link.resolvedPath;
+    return this.resolveLinkPath(link.path) ?? null;
+  }
+
+  fileFromLink(link) {
+    return this.fileObject({ path: this.linkResolvedPath(link) });
+  }
+
+  linkMatchesTarget(link, target) {
+    const resolved = this.linkResolvedPath(link);
+    if (target.type === "File") return resolved === target.value.path;
+    const other = target.type === "Link" ? target : this.makeLink(stringifyValue(target));
+    const destination = this.linkResolvedPath(other.value);
+    return resolved === null && destination === null
+      ? link.path === other.value.path
+      : resolved === destination;
   }
 
   evalFormula(name) {
@@ -189,7 +223,7 @@ function rowPropertyTypes(note, propertyTypes, foldedTypes) {
 function normalizeWikilinkProperties(properties, file, linkResolutions) {
   const resolvedLinks = new Map(
     (file.links ?? [])
-      .filter((link) => link.resolvedPath != null)
+      .filter((link) => link.kind !== "markdown" && Object.hasOwn(link, "resolvedPath"))
       .map((link) => [link.path, link.resolvedPath]),
   );
   const normalize = (value) => {
@@ -197,11 +231,13 @@ function normalizeWikilinkProperties(properties, file, linkResolutions) {
     if (typeof value !== "string" || !/^!?\[\[[^\[\]\r\n]+\]\]$/.test(value.trim())) {
       return value;
     }
-    const link = normalizeFrontmatterValue(value.trim(), "link", linkResolutions);
-    // Reuse source-aware resolution already supplied by the Lua snapshot,
-    // including relative targets that the evaluator's global map cannot resolve.
-    const resolvedPath = resolvedLinks.get(link.value.path.split("#", 1)[0]);
-    if (resolvedPath !== undefined) link.value.resolvedPath = resolvedPath;
+    const link = normalizeFrontmatterValue(value.trim(), "link");
+    // Only wiki targets have the same precedence as property links. A body
+    // Markdown link with identical text can refer to a different sibling.
+    const path = link.value.path.split("#", 1)[0];
+    link.value.resolvedPath = resolvedLinks.has(path)
+      ? resolvedLinks.get(path)
+      : indexedLinkPath(path, file.path, linkResolutions);
     return link;
   };
   return Object.fromEntries(
@@ -218,7 +254,7 @@ function normalizeWikilinkProperties(properties, file, linkResolutions) {
 // numeric arithmetic; explicit expression conversions remain the caller's choice.
 function normalizeTypedProperties(properties, file, linkResolutions, propertyTypes) {
   const normalized = normalizeWikilinkProperties(
-    normalizeFrontmatterProperties(properties, { linkResolutions, propertyTypes }),
+    normalizeFrontmatterProperties(properties, { propertyTypes }),
     file,
     linkResolutions,
   );
@@ -240,17 +276,12 @@ function createLinkResolutions(files) {
   const withoutNoteExtension = (path) => path.replace(/\.(md|markdown|qmd)$/i, "");
   const add = (map, key, path) => {
     if (!key) return;
-    for (const variant of new Set([key, key.toLowerCase()])) {
-      map[variant] = Object.hasOwn(map, variant) && map[variant] !== path
-        ? null
-        : path;
-    }
+    const folded = key.toLowerCase();
+    map[folded] = Object.hasOwn(map, folded) && map[folded] !== path ? null : path;
   };
   for (const file of files) {
     add(paths, file.path, file.path);
     add(notePaths, withoutNoteExtension(file.path), file.path);
-    add(aliases, file.name, file.path);
-    add(aliases, file.basename, file.path);
     const parts = file.path.split("/");
     for (let index = 0; index < parts.length; index += 1) {
       const suffix = parts.slice(index).join("/");
@@ -258,7 +289,49 @@ function createLinkResolutions(files) {
       add(aliases, withoutNoteExtension(suffix), file.path);
     }
   }
-  return Object.assign(Object.create(null), aliases, notePaths, paths);
+  const exact = Object.assign(notePaths, paths);
+  return { exact, aliases };
+}
+
+// Mirror source.lua's wiki precedence for targets computed at query time.
+// Never consult a suffix for an explicit root/relative path or an ambiguous
+// exact key. Only Markdown extensions participate in stem matching.
+function indexedLinkPath(target, source, lookup) {
+  if (!lookup?.exact || !target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(target);
+  } catch {
+    decoded = target;
+  }
+  const path = decoded.replaceAll("\\", "/").split(/[#^]/, 1)[0];
+  const relative = /^\.\.?\//.test(path);
+  const key = posix.normalize(relative ? posix.join(posix.dirname(source), path) : path)
+    .replace(/^\//, "").toLowerCase();
+  if (Object.hasOwn(lookup.exact, key)) return lookup.exact[key];
+  return relative || path.startsWith("/") ? null : lookup.aliases[key] ?? null;
+}
+
+// Keep link metadata separate from plain formula values: sorting, summaries
+// and non-link strings must not acquire the semantics of the displayed label.
+function formulaLinks(values, context) {
+  const links = Object.create(null);
+  const evaluator = new CheckedEvaluator(context);
+  for (const [name, value] of Object.entries(values)) {
+    const items = value.type === "List" ? value.value : [value];
+    if (!items.some((item) => item.type === "Link")) continue;
+    const targets = [];
+    const labels = items.map((item) => {
+      if (item.type !== "Link") return stringifyValue(item);
+      const link = item.value;
+      const label = link.display ? stringifyValue(link.display) : link.path;
+      const path = evaluator.linkResolvedPath(link);
+      targets.push({ label, path: context.byPath.has(path) ? path : undefined });
+      return label;
+    });
+    links[`formula.${name}`] = { targets, text: labels.join(", ") };
+  }
+  return Object.keys(links).length ? links : undefined;
 }
 
 function evaluate(params) {
@@ -305,7 +378,11 @@ function evaluate(params) {
     properties: row.file?.properties ?? row.note ?? {},
   }));
   const linkResolutions = createLinkResolutions(files);
+  const byPath = new Map(files.map((file) => [file.path, file]));
   const normalizeFile = (file) => {
+    if (params.indexed_links) {
+      for (const link of [...file.links, ...file.embeds]) link.resolvedPath ??= null;
+    }
     file.properties = normalizeTypedProperties(
       file.properties,
       file,
@@ -331,7 +408,7 @@ function evaluate(params) {
     const context = {
       note,
       file,
-      files,
+      byPath,
       linkResolutions,
       thisFile,
       formulas: formulaSet.formulas,
@@ -346,6 +423,7 @@ function evaluate(params) {
           formulas: Object.fromEntries(Object.entries(formulaValues).map(
             ([name, value]) => [name, toPlain(value)],
           )),
+          formula_links: formulaLinks(formulaValues, context),
           sort_keys: dateSortKeys(sortProperties, context, formulaValues),
         });
       }

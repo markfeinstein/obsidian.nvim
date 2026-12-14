@@ -509,10 +509,10 @@ T["indexes CRLF note properties and links"] = function()
   rows = by_path(rows)
   eq("active", rows[note].note.status)
   eq({
-    { path = "Target", resolvedPath = "Target.md" },
-    { path = "Image.png", resolvedPath = "Image.png" },
+    { path = "Target", kind = "wiki", resolvedPath = "Target.md" },
+    { path = "Image.png", kind = "wiki", resolvedPath = "Image.png" },
   }, rows[note].file.links)
-  eq({ { path = "Image.png", resolvedPath = "Image.png" } }, rows[note].file.embeds)
+  eq({ { path = "Image.png", kind = "wiki", resolvedPath = "Image.png" } }, rows[note].file.embeds)
   eq({ { path = "Source.md", resolvedPath = "Source.md" } }, rows[target].file.backlinks)
   eq({}, limitations)
 end

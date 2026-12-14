@@ -30,6 +30,7 @@ function M.evaluate(rows, identity, params, callback)
   -- Keep cache entries (tasks, headings, source spans), absolute paths and
   -- revisions on the Lua side. Match indexes still address the original rows.
   local payload = vim.tbl_extend("force", params, {
+    indexed_links = true,
     rows = vim.tbl_map(function(row)
       return { note = row.note, file = row.file }
     end, rows),

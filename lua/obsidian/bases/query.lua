@@ -196,7 +196,8 @@ local function cells(row, columns, date_format)
   local values = {}
   for _, column in ipairs(columns) do
     local value = value_at(row, column.property)
-    values[#values + 1] = display_property(column.property, value, date_format)
+    local links = row.formula_links and row.formula_links[column.property]
+    values[#values + 1] = links and links.text or display_property(column.property, value, date_format)
   end
   return values
 end
@@ -530,6 +531,7 @@ function Query:refresh()
         if row then
           matched[#matched + 1] = vim.tbl_extend("force", row, {
             formulas = match.formulas or {},
+            formula_links = match.formula_links,
             sort_keys = match.sort_keys or {},
           })
         end

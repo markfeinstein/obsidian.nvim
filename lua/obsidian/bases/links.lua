@@ -10,8 +10,17 @@ local M = {}
 function M.follow(row, property, scope, open)
   local value = query.value_at(row, property)
   local links = {}
+  local computed = row.formula_links and row.formula_links[property]
+  if computed then
+    for _, target in ipairs(computed.targets) do
+      links[#links + 1] = {
+        label = target.label,
+        path = target.path and vim.fs.joinpath(scope.vault, target.path),
+      }
+    end
+  end
   local metadata = property == "file.links" or property == "file.backlinks" or property == "file.embeds"
-  for _, item in ipairs(type(value) == "table" and value or { value }) do
+  for _, item in ipairs(computed and {} or type(value) == "table" and value or { value }) do
     if metadata and type(item) == "table" then
       links[#links + 1] =
         { label = item.path, path = item.resolvedPath and vim.fs.joinpath(scope.vault, item.resolvedPath) }
