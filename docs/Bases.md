@@ -76,7 +76,7 @@ Table and list workspaces start on the first result and keep each row on one scr
 Workspace actions:
 
 - `<CR>` or a double-click opens a row or toggles a group heading. On a table cell containing a wiki or Markdown link, it opens the linked vault file instead. Lists with multiple links offer a picker. Missing, ambiguous, external, and out-of-vault targets are not followed. Use LSP definition to open the row itself.
-- `v` picks a view in the same definition, keeping the original containing note pinned. Switching views clears temporary sorting, filtering and collapsed groups.
+- `v` picks a view in the same definition, keeping the original containing note pinned. Switching views clears temporary sorting, filtering and collapsed groups. If the selected view was renamed or removed, press `v` to choose a remaining view.
 - `s` sorts by a displayed property, ascending or descending. Choose **Saved order** to restore the definition's sort.
 - `/` filters by case-insensitive literal text in paths or displayed values. Submit an empty prompt to clear it. Temporary controls apply before the saved limit, persist across refreshes, and never rewrite the Base. Clear them before comparing with the CLI.
 - `n` starts an unsaved note from a supported view. Enter a new vault-relative path in an existing folder, for example `Tasks/Write proposal`. See [Creating notes and moving cards](#creating-notes-and-moving-cards).

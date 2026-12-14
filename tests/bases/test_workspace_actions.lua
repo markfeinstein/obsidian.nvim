@@ -466,4 +466,23 @@ views:
   eq({ total = 9 }, child.lua_get [[require("obsidian.bases.workspace").get(0).result.rows[1].formulas]])
 end
 
+T["can switch away from a removed named view without reopening the workspace"] = function()
+  local paths = open(tasks)
+  local workspace = child.api.nvim_get_current_buf()
+  child.lua [[
+    vim.ui.select = function(items, _, cb) cb(items[#items]) end
+  ]]
+  child.type_keys "v"
+  ready()
+  eq("Dashboard", child.lua_get [[require("obsidian.bases.workspace").get(0).result.view_name]])
+  vim.fn.writefile({ "views:", "  - type: table", "    name: Remaining" }, paths["Tasks.base"])
+  child.type_keys "r"
+  eq("stale", child.lua_get [[require("obsidian.bases.workspace").get(0).result.freshness]])
+  child.type_keys "v"
+  eq("Remaining", child.lua_get [[require("obsidian.bases.workspace").get(0).result.view_name]])
+  ready()
+  eq(workspace, child.api.nvim_get_current_buf())
+  eq("current", child.lua_get [[require("obsidian.bases.workspace").get(0).result.freshness]])
+end
+
 return T

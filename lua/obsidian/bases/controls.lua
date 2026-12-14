@@ -30,12 +30,14 @@ end
 function M.install(state, refresh)
   local function map(key, label, action)
     vim.keymap.set("n", key, function()
-      local definition = state.definition
+      local previous = state.definition
+      -- A missing named view invalidates the selection, not the other views.
+      local definition = previous or (key == "v" and state.spec.load(1))
       if not definition then
         return
       end
       local function apply(options)
-        if state.definition ~= definition or not vim.api.nvim_buf_is_valid(state.buf) then
+        if state.definition ~= previous or not vim.api.nvim_buf_is_valid(state.buf) then
           return
         end
         if options.view then
