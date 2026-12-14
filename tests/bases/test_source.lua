@@ -1,4 +1,6 @@
 local files = require "obsidian.index.files"
+local watchfiles = require "obsidian.lsp.watchfiles"
+local evaluation = require "obsidian.bases.evaluation"
 local source = require "obsidian.bases.source"
 local worker = require "obsidian.bases.worker"
 local h = require "tests.helpers"
@@ -605,6 +607,119 @@ T["overlays modified buffers without writing Markdown source"] = function()
   eq("buffer", collected[path].revision.kind)
   eq(vim.api.nvim_buf_get_changedtick(buf), collected[path].revision.changedtick)
   eq({ "---", "status: old", "---", "body" }, vim.fn.readfile(path))
+end
+
+-- Exercise the packed evaluation path while observing the actual JSONL payload.
+local function evaluate_shared(backlinks, formulas)
+  local rows = collect { shared = true, backlinks = backlinks }
+  local encode = vim.json.encode
+  local wire, result, failure
+  vim.json.encode = function(value, ...)
+    if type(value) == "table" and value.method == "evaluate" then
+      wire = value.params
+    end
+    return encode(value, ...)
+  end
+  local ok, err = pcall(evaluation.evaluate, rows, "snapshot", { formulas = formulas }, function(value, reason)
+    result, failure = value, reason
+  end)
+  vim.json.encode = encode
+  assert(ok, err)
+  h.wait(function()
+    return result ~= nil or failure ~= nil
+  end, { desc = "shared snapshot evaluation" })
+  eq(nil, failure)
+  eq("current", result.state)
+  return wire, rows, result.matches
+end
+
+T["patches only changed overlays and saved rows in each snapshot without mutating old results"] = function()
+  local a = write("A.md", { "[[B]]" })
+  local b = write("B.md", { "---", "rank: 1", "---" })
+  local formulas = { foreign = 'file("B.md").properties.rank', rank = "rank", incoming = "file.backlinks.length" }
+  local ordinary, original = evaluate_shared(false, formulas)
+  local incoming = evaluate_shared(true, formulas)
+  eq(2, #ordinary.rows)
+  eq(2, #incoming.rows)
+  eq(nil, evaluate_shared(false, formulas).rows)
+  eq(nil, evaluate_shared(true, formulas).rows)
+
+  for _, path in ipairs { a, b } do
+    local buf = vim.fn.bufadd(path)
+    buffers[#buffers + 1] = buf
+    vim.fn.bufload(buf)
+  end
+  vim.api.nvim_buf_set_lines(buffers[1], 0, 0, false, { "unsaved" })
+  local first, edited = evaluate_shared(false, formulas)
+  eq(ordinary.snapshot_id, first.base_snapshot_id)
+  eq({ 0 }, first.row_indices)
+  eq(1, original[1].cache.links_out[1].line)
+  eq(2, edited[1].cache.links_out[1].line)
+  eq(true, original[2] == edited[2])
+  vim.api.nvim_buf_set_lines(buffers[2], 1, 2, false, { "rank: 2" })
+  local second, overlay, matches = evaluate_shared(false, formulas)
+  eq(first.snapshot_id, second.base_snapshot_id)
+  eq({ 1 }, second.row_indices)
+  eq(1, #second.rows)
+  eq(2, matches[1].formulas.foreign)
+  eq(2, matches[2].formulas.rank)
+  eq(true, edited[1] == overlay[1])
+  eq(1, original[2].note.rank)
+
+  vim.api.nvim_buf_call(buffers[2], function()
+    vim.cmd "silent write"
+  end)
+  local third, saved = evaluate_shared(false, formulas)
+  eq({ 1 }, third.row_indices)
+  eq("disk", saved[2].revision.kind)
+  eq("buffer", overlay[2].revision.kind)
+  eq(2, saved[2].note.rank)
+  watchfiles.handle { { path = b, type = "changed" }, { path = root .. "/.obsidian/workspace.json", type = "changed" } }
+  eq(nil, evaluate_shared(false, formulas).rows)
+
+  local patch, _, linked = evaluate_shared(true, formulas)
+  eq(incoming.snapshot_id, patch.base_snapshot_id)
+  eq({ 0, 1 }, patch.row_indices)
+  eq(1, linked[2].formulas.incoming)
+  eq(2, linked[1].formulas.foreign)
+  eq(nil, evaluate_shared(false, formulas).rows)
+
+  write("B.md", { "---", "rank: 3", "---" })
+  watchfiles.handle { { path = b, type = "changed" } }
+  local external, _, current = evaluate_shared(false, formulas)
+  eq({ 1 }, external.row_indices)
+  eq(3, current[1].formulas.foreign)
+  worker.stop()
+  eq(2, #evaluate_shared(false, formulas).rows)
+  eq(2, #evaluate_shared(true, formulas).rows)
+end
+
+T["rebuilds the snapshot for ambiguity, renames, graph changes and rescans"] = function()
+  local src = write("Source.md", { "[[Target]]" })
+  write("A/Target.md", { "target" })
+  local formulas = { incoming = "file.backlinks.length" }
+  local function full(total)
+    local wire, _, matches = evaluate_shared(true, formulas)
+    eq(nil, wire.base_snapshot_id)
+    eq(total, #wire.rows)
+    return matches[1].formulas.incoming
+  end
+  eq(1, full(2))
+  local other = write("B/Target.md", { "ambiguous" })
+  watchfiles.handle { { path = other, type = "created" } }
+  eq(0, full(3))
+  local renamed = root .. "/B/Other.md"
+  assert(vim.uv.fs_rename(other, renamed))
+  watchfiles.handle { { old_path = other, new_path = renamed, type = "renamed" } }
+  eq(1, full(3))
+  write("Source.md", { "[[Other]]" })
+  watchfiles.handle { { path = src, type = "changed" } }
+  eq(0, full(3))
+  assert(vim.uv.fs_unlink(renamed))
+  watchfiles.handle { { path = renamed, type = "deleted" } }
+  eq(0, full(2))
+  files.invalidate()
+  eq(0, full(2))
 end
 
 T["does not collect note contents through an outside-vault symlink"] = function()

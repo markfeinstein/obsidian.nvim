@@ -2,12 +2,12 @@ local compat = require "obsidian.bases.compat"
 
 local M = {}
 
-local PROTOCOL_VERSION = 1
+local PROTOCOL_VERSION = 2
 local PACKAGE_VERSION = "0.2.0"
 local DEFAULT_REQUEST_TIMEOUT = 10000
 local process
 local process_generation = 0
-local snapshot
+local snapshots = {}
 local next_id = 0
 local pending = {}
 ---@type { node: string?, worker: string?, dependency: string?, request_timeout: integer? }
@@ -67,7 +67,7 @@ local function terminate_process(err)
   process_generation = process_generation + 1
   local current = process
   process = nil
-  snapshot = nil
+  snapshots = {}
   if current then
     pcall(function()
       current:kill(15)
@@ -166,7 +166,7 @@ local function dispatch_line(line)
   if response.ok then
     schedule_result(request, response.result, nil)
   else
-    snapshot = nil
+    snapshots = {}
     schedule_result(request, nil, {
       kind = "worker_failure",
       message = response.error and response.error.message or "evaluator request failed",
@@ -217,7 +217,7 @@ local function ensure_process()
       return
     end
     process = nil
-    snapshot = nil
+    snapshots = {}
     local detail = vim.trim(stderr_buffer)
     local message = ("Bases evaluator exited with code %s"):format(result.code)
     if detail ~= "" then
@@ -244,6 +244,57 @@ function M.status()
     paths = paths,
     error = err,
   }
+end
+
+-- evaluation.lua packs new wrappers but retains the immutable file and note
+-- objects. source.lua shares the link tables only within one stable graph.
+local function changed_rows(before, rows)
+  if #before ~= #rows then
+    return nil
+  end
+  local changed, indices = {}, {}
+  for index, row in ipairs(rows) do
+    local old = before[index]
+    if row.file ~= old.file or row.note ~= old.note then
+      local file, prior = row.file, old.file
+      if
+        not file
+        or not prior
+        or file.path ~= prior.path
+        or not file.links
+        or file.links ~= prior.links
+        or file.embeds ~= prior.embeds
+        or file.backlinks ~= prior.backlinks
+      then
+        return nil
+      end
+      changed[#changed + 1] = row
+      indices[#indices + 1] = index - 1
+    end
+  end
+  return changed, indices
+end
+
+local function snapshot_request(params, id)
+  local wire = vim.tbl_extend("force", {}, params)
+  local first = params.rows[1]
+  wire.snapshot_kind = first and first.file and first.file.backlinks and "incoming" or "ordinary"
+  local previous = snapshots[wire.snapshot_kind]
+  if previous and vim.deep_equal(previous.types, params.property_types) then
+    if previous.rows == params.rows then
+      wire.snapshot_id = previous.id
+      wire.rows, wire.property_types = nil, nil
+      return wire
+    end
+    local changed, indices = changed_rows(previous.rows, params.rows)
+    if changed then
+      wire.base_snapshot_id = previous.id
+      wire.rows, wire.row_indices = changed, indices
+      wire.property_types = nil
+    end
+  end
+  wire.snapshot_id = id
+  return wire, { id = id, rows = params.rows, types = vim.deepcopy(params.property_types) }
 end
 
 ---@param params table
@@ -311,19 +362,11 @@ local function request_worker(method, params, callback)
     }
   end, timeout)
 
-  -- JSONL requests run in order. Keep exactly one version on both sides;
-  -- only shared immutable index rows are eligible, never caller-owned data.
+  -- JSONL requests run in order. Only shared immutable index rows are
+  -- eligible, never caller-owned data. Advance the slot only after writing.
   local next_snapshot
   if params.indexed_links and params.rows then
-    local wire = vim.tbl_extend("force", {}, params)
-    if snapshot and snapshot.rows == params.rows and vim.deep_equal(snapshot.types, params.property_types) then
-      wire.snapshot_id = snapshot.id
-      wire.rows, wire.property_types = nil, nil
-    else
-      wire.snapshot_id = id
-      next_snapshot = { id = id, rows = params.rows, types = params.property_types }
-    end
-    params = wire
+    params, next_snapshot = snapshot_request(params, id)
   end
 
   local encoded, request = pcall(vim.json.encode, {
@@ -344,7 +387,7 @@ local function request_worker(method, params, callback)
     end
     process:write(request .. "\n")
     if next_snapshot then
-      snapshot = next_snapshot
+      snapshots[params.snapshot_kind] = next_snapshot
     end
   end)
   if not wrote then

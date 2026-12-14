@@ -19,7 +19,7 @@ import {
   toPlain,
 } from "obsidian-bases-expression";
 
-const PROTOCOL_VERSION = 1;
+const PROTOCOL_VERSION = 2;
 const PACKAGE_VERSION = "0.2.0";
 
 function serializeDiagnostic(diagnostic) {
@@ -346,11 +346,12 @@ function prepareSnapshot({ rows = [], property_types: declaredTypes = {}, indexe
   }
   // File normalization and link resolution are vault-wide work. Rebuilding them
   // for every row makes evaluation quadratic in the number of vault files.
-  const files = rows.map((row) => createFileContext({
+  const rowFile = (row) => createFileContext({
     ...row.file,
     path: row.file?.path ?? row.path ?? "",
     properties: row.file?.properties ?? row.note ?? {},
-  }));
+  });
+  const files = rows.map(rowFile);
   const linkResolutions = createLinkResolutions(files);
   const byPath = new Map(files.map((file) => [file.path, file]));
   const normalizeFile = (file) => {
@@ -365,25 +366,53 @@ function prepareSnapshot({ rows = [], property_types: declaredTypes = {}, indexe
     );
     return file;
   };
-  files.forEach(normalizeFile);
-  const normalized = rows.map((row, index) => {
+  const normalizeRow = (row, file = rowFile(row)) => {
+    normalizeFile(file);
     const properties = row.note ?? {};
     const propertyTypes = rowPropertyTypes(properties, declaredTypes, foldedTypes);
-    const file = files[index];
     const note = normalizeTypedProperties(properties, file, linkResolutions, propertyTypes);
     return { file, note, propertyTypes };
-  });
-  return { normalized, byPath, linkResolutions, normalizeFile };
+  };
+  const normalized = rows.map((row, index) => normalizeRow(row, files[index]));
+  return { normalized, byPath, linkResolutions, normalizeFile, normalizeRow };
 }
 
-let snapshot;
+// Validate and normalize the entire patch before publishing any replacement.
+// Both sequential evaluation and foreign file() lookups must see the new rows.
+function updateSnapshot({ normalized, byPath, normalizeRow }, rows, indices) {
+  if (!Array.isArray(rows) || !Array.isArray(indices) || rows.length !== indices.length) {
+    throw new Error("Invalid vault snapshot patch");
+  }
+  const replacements = rows.map((row, i) => {
+    const index = indices[i];
+    if (!Number.isInteger(index) || (i > 0 && index <= indices[i - 1]) ||
+        !normalized[index] || normalized[index].file.path !== row.file?.path) {
+      throw new Error("Vault snapshot row mismatch");
+    }
+    return normalizeRow(row);
+  });
+  replacements.forEach((row, i) => {
+    normalized[indices[i]] = row;
+    byPath.set(row.file.path, row.file);
+  });
+}
+
+const snapshots = { ordinary: null, incoming: null };
 function requestSnapshot(params) {
   if (params.snapshot_id === undefined) return prepareSnapshot(params);
-  if (Array.isArray(params.rows)) {
-    snapshot = { id: params.snapshot_id, data: prepareSnapshot(params) };
+  const { snapshot_kind: kind, snapshot_id: id, base_snapshot_id: base } = params;
+  if (!Object.hasOwn(snapshots, kind)) throw new Error("Unknown vault snapshot kind");
+  const previous = snapshots[kind];
+  if (base !== undefined || params.row_indices !== undefined) {
+    if (!previous || previous.id !== base) throw new Error("Stale vault snapshot patch");
+    updateSnapshot(previous.data, params.rows, params.row_indices);
+    previous.id = id;
+  } else if (Array.isArray(params.rows)) {
+    snapshots[kind] = { id, data: prepareSnapshot(params) };
+  } else if (previous?.id !== id) {
+    throw new Error("Unknown vault snapshot");
   }
-  if (snapshot?.id !== params.snapshot_id) throw new Error("Unknown vault snapshot");
-  return snapshot.data;
+  return snapshots[kind].data;
 }
 
 function evaluate(params) {

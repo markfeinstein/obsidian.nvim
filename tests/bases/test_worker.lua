@@ -789,7 +789,7 @@ T["shares only the current normalized snapshot and rehydrates after restart"] = 
     eq({ typed = false, here = "Next" }, run())
     eq(sent[1].snapshot_id, sent[2].snapshot_id)
     eq(nil, sent[2].rows)
-    params.property_types = { due = "date" }
+    params.property_types.due = "date"
     eq(true, run().typed)
     params.rows = vim.deepcopy(params.rows)
     eq(true, run().typed)
@@ -801,6 +801,56 @@ T["shares only the current normalized snapshot and rehydrates after restart"] = 
   end)
   vim.json.encode = encode
   assert(ok, err)
+end
+
+T["rejects stale and misordered patches without partially updating the snapshot"] = function()
+  local function request(id, params)
+    params.snapshot_kind = "ordinary"
+    params.snapshot_id = id
+    params.formulas = { priority = "priority" }
+    return evaluate(params)
+  end
+  local initial = request(1, { rows = rows })
+  eq(2, initial.matches[1].formulas.priority)
+  local changed = vim.deepcopy(rows)
+  changed[1].note.priority = 3
+  changed[2].note.priority = 4
+  local _, stale = request(2, { rows = changed, row_indices = { 0, 1 }, base_snapshot_id = 0 })
+  eq("Stale vault snapshot patch", stale.message)
+  local _, duplicate = request(2, { rows = changed, row_indices = { 0, 0 }, base_snapshot_id = 1 })
+  eq("Vault snapshot row mismatch", duplicate.message)
+  local wrong = { changed[1], changed[1] }
+  local _, mismatch = request(2, { rows = wrong, row_indices = { 0, 1 }, base_snapshot_id = 1 })
+  eq("Vault snapshot row mismatch", mismatch.message)
+  eq(2, request(1, {}).matches[1].formulas.priority)
+  eq(3, request(2, { rows = changed, row_indices = { 0, 1 }, base_snapshot_id = 1 }).matches[1].formulas.priority)
+  local _, retired = request(1, {})
+  eq("Unknown vault snapshot", retired.message)
+end
+
+T["queues typed row replacements against the last sent version without waiting for replies"] = function()
+  local responses = {}
+  local links = {}
+  for n = 1, 3 do
+    local current = {
+      { file = { path = "A.md", links = links }, note = { due = ("202%d-01-01"):format(n) } },
+    }
+    worker.evaluate({
+      rows = current,
+      indexed_links = true,
+      property_types = { due = "date" },
+      formulas = { year = "due.year", foreign = 'file("A.md").properties.due.year' },
+    }, function(result, failure)
+      responses[n] = result or failure
+    end)
+  end
+  require("tests.helpers").wait(function()
+    return vim.tbl_count(responses) == 3
+  end, { desc = "queued snapshot results" })
+  for n, result in ipairs(responses) do
+    eq("current", result.state)
+    eq({ year = 2020 + n, foreign = 2020 + n }, result.matches[1].formulas)
+  end
 end
 
 return T

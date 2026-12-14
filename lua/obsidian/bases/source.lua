@@ -131,17 +131,25 @@ local function modified_markdown_buffers(scope)
   return result
 end
 
-local function overlay_modified_buffers(rows, overlays)
-  for _, item in ipairs(overlays) do
-    local row = buffer_row(item.bufnr, item.path)
-    if row then
-      row._bases_revision = {
-        kind = "buffer",
-        changedtick = vim.api.nvim_buf_get_changedtick(item.bufnr),
-      }
-      rows[item.path] = row
+local function buffer_overlays(index_rows, scope, previous)
+  local overlays = {}
+  for _, item in ipairs(modified_markdown_buffers(scope)) do
+    local path = item.path
+    local old = previous and previous[path]
+    local tick = vim.api.nvim_buf_get_changedtick(item.bufnr)
+    -- Unsaved rows also expose disk stats. Reparse if that file changed,
+    -- not merely because a different modified buffer advanced its tick.
+    if old and old.bufnr == item.bufnr and old.tick == tick and old.disk == index_rows[path] then
+      overlays[path] = old
+    else
+      local row = buffer_row(item.bufnr, path)
+      if row then
+        row._bases_revision = { kind = "buffer", changedtick = tick }
+        overlays[path] = { bufnr = item.bufnr, tick = tick, disk = index_rows[path], row = row }
+      end
     end
   end
+  return overlays
 end
 
 local function lookup_add(lookup, key, path)
@@ -276,13 +284,70 @@ end
 
 local max_invalid_paths = 5
 
-local function prepare(index_rows, overlays, opts, scope)
-  local vault = scope.vault
-  local rows = {}
-  for path, row in pairs(index_rows or {}) do
-    rows[path] = row
+-- Compare exactly the inputs to enrich_outgoing/enrich_backlinks. Inserting
+-- frontmatter, for example, shifts source spans without changing any edge.
+local function same_edges(left, right)
+  if left == right then
+    return true
   end
-  overlay_modified_buffers(rows, overlays)
+  if not left or not right or #left ~= #right then
+    return false
+  end
+  for index, link in ipairs(left) do
+    local other = right[index]
+    if link.kind ~= other.kind or link.target ~= other.target or link.embed ~= other.embed then
+      return false
+    end
+  end
+  return true
+end
+
+-- Preserve the ordered positions and immutable link tables only while the
+-- entire path set, outgoing graph and diagnostic set are unchanged. A path
+-- added anywhere could make a previously unique short link ambiguous.
+local function update_rows(previous, rows, vault)
+  if #previous ~= vim.tbl_count(rows) then
+    return nil
+  end
+  local result = {}
+  for index, old in ipairs(previous) do
+    local row = rows[old.path]
+    if row == old.cache then
+      result[index] = old
+    elseif
+      not row
+      or row.kind ~= old.cache.kind
+      or row.invalid_frontmatter ~= old.cache.invalid_frontmatter
+      or not same_edges(row.links_out, old.cache.links_out)
+    then
+      return nil
+    else
+      local updated = query_row(old.path, row, vault)
+      updated.file.links = old.file.links
+      updated.file.embeds = old.file.embeds
+      updated.file.backlinks = old.file.backlinks
+      updated.link_targets = old.link_targets
+      result[index] = updated
+    end
+  end
+  return result
+end
+
+local function prepare(index_rows, overlays, opts, scope, previous)
+  local vault = scope.vault
+  local rows = index_rows
+  if next(overlays) then
+    rows = vim.tbl_extend("force", {}, index_rows)
+    for path, overlay in pairs(overlays) do
+      rows[path] = overlay.row
+    end
+  end
+  if previous then
+    local updated = update_rows(previous.rows, rows, vault)
+    if updated then
+      return updated, previous.limitations
+    end
+  end
   local result = {}
   for path, row in pairs(rows) do
     result[#result + 1] = query_row(path, row, vault)
@@ -310,27 +375,22 @@ local function prepare(index_rows, overlays, opts, scope)
   return result, limitations
 end
 
--- One derived snapshot per live index, replaced on any watched change or
--- overlay change. A fresh index (manual rescan) has a different table key.
+-- Keep only the last snapshot of each shape per live index. A manual
+-- rescan has a new table key and cannot reuse the previous graph.
 local snapshots = setmetatable({}, { __mode = "k" })
 
 local function collect_rows(index_rows, generation, scope, opts)
-  local overlays = modified_markdown_buffers(scope)
   if not opts.shared then
-    return prepare(index_rows, overlays, opts, scope)
+    return prepare(index_rows, buffer_overlays(index_rows, scope), opts, scope)
   end
-  for _, item in ipairs(overlays) do
-    item.tick = vim.api.nvim_buf_get_changedtick(item.bufnr)
-  end
-  local cached = snapshots[index_rows]
-  if not cached or cached.generation ~= generation or not vim.deep_equal(cached.overlays, overlays) then
-    cached = { generation = generation, overlays = overlays }
-    snapshots[index_rows] = cached
-  end
+  local cached = snapshots[index_rows] or {}
   local key = opts.backlinks and "incoming" or "ordinary"
-  if not cached[key] then
-    local rows, limitations = prepare(index_rows, overlays, opts, scope)
-    cached[key] = { rows = rows, limitations = limitations }
+  local previous = cached[key]
+  local overlays = buffer_overlays(index_rows, scope, previous and previous.overlays)
+  if not previous or previous.generation ~= generation or not vim.deep_equal(previous.overlays, overlays) then
+    local rows, limitations = prepare(index_rows, overlays, opts, scope, previous)
+    cached[key] = { generation = generation, overlays = overlays, rows = rows, limitations = limitations }
+    snapshots[index_rows] = cached
   end
   return cached[key].rows, vim.list_slice(cached[key].limitations)
 end
