@@ -38,6 +38,8 @@ function M.identity(definition, context, backend)
     view_index = definition.view_index,
     sort = context and context.sort,
     search = context and context.search,
+    properties = context and context.properties,
+    filter = context and context.filter,
     context = context and context.path or nil,
     context_revision = context and context.revision or nil,
     property_types_revision = context and context.property_types_revision or nil,

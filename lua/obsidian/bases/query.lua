@@ -46,8 +46,8 @@ local function display_value(value)
   end
 end
 
-local function columns(definition, types_snapshot)
-  local order = definition.view.order
+local function columns(definition, types_snapshot, properties)
+  local order = properties or definition.view.order
   if type(order) ~= "table" or not vim.islist(order) or #order == 0 then
     order = { "file.name" }
   end
@@ -121,7 +121,7 @@ local function sort_properties(view, sort, result_columns)
   return properties
 end
 
-local function view_properties(view, result_columns, sort)
+local function view_properties(view, result_columns, sort, filter)
   local properties = {}
   local function include(name)
     if type(name) == "string" then
@@ -133,6 +133,9 @@ local function view_properties(view, result_columns, sort)
   end
   for _, property in ipairs(sort) do
     include(property)
+  end
+  for _, rule in ipairs(filter and filter.rules or {}) do
+    include(rule.property)
   end
   if type(view.groupBy) == "table" then
     include(view.groupBy.property)
@@ -403,7 +406,7 @@ function Query:refresh()
   }
   local types_snapshot = property_types.get(scope_opts)
   self.context.property_types_revision = types_snapshot.revision
-  local result_columns = columns(self.definition, types_snapshot)
+  local result_columns = columns(self.definition, types_snapshot, self.context.properties)
   if self.current then
     self.callback(model.stale(self.current, "refreshing"))
   else
@@ -444,6 +447,7 @@ function Query:refresh()
     return
   end
 
+  local inputs = dependencies.for_definition(self.definition, self.context)
   source.collect(function(rows, limitations)
     if self.serial ~= serial then
       return
@@ -470,7 +474,7 @@ function Query:refresh()
       this_file = this_file,
       property_types = types_snapshot.evaluator_types,
       sort_properties = sort,
-      view_properties = view_properties(self.definition.view, result_columns, sort),
+      view_properties = view_properties(self.definition.view, result_columns, sort, self.context.filter),
       view_only = self.context.view_only,
     }, function(evaluated, err)
       if self.serial ~= serial or self.request ~= request then
@@ -538,6 +542,9 @@ function Query:refresh()
       end
       local diagnostics = presentation_diagnostics(self.definition, types_snapshot)
       local date_format = self.context.date_format
+      if self.context.filter then
+        matched = require("obsidian.bases.rules").apply(matched, self.context.filter, value_at, display_value)
+      end
       if self.context.search then
         matched = search_rows(matched, result_columns, self.context.search, date_format)
       end
@@ -605,7 +612,7 @@ function Query:refresh()
         self.callback(result)
       end
     end)
-  end, vim.tbl_extend("force", dependencies.for_definition(self.definition), scope_opts, { shared = true }))
+  end, vim.tbl_extend("force", inputs, scope_opts, { shared = true }))
 end
 
 function Query:dispose()

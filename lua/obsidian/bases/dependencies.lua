@@ -15,12 +15,16 @@ local function contains(value, dependency)
 end
 
 ---@param definition obsidian.bases.Definition
+---@param context table?
 ---@return { backlinks: boolean }
-function M.for_definition(definition)
+function M.for_definition(definition, context)
   local expressions = {
     filters = definition.filters,
     formulas = definition.formulas,
     view = definition.view,
+    properties = context and context.properties,
+    filter = context and context.filter,
+    sort = context and context.sort,
   }
   -- Do not duplicate the evaluator's parser in Lua. Whitespace, bracket
   -- notation, and computed keys can all refer to backlinks. When a definition

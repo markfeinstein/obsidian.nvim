@@ -26,6 +26,9 @@ local M = {}
 ---@field verified obsidian.bases.Result?
 ---@field selection string|integer|nil
 ---@field search string?
+---@field filter table?
+---@field properties string[]?
+---@field widths table<string, integer>
 ---@field sort table[]?
 ---@field result obsidian.bases.Result|nil
 ---@field line_paths table<integer, string>
@@ -315,6 +318,15 @@ local function render(state, result)
 
   -- All groups share column widths. Compute them lazily once, not once per group.
   local widths
+  local function table_widths()
+    if not widths then
+      widths = layout.table_widths(result.rows, result.columns, result.summary_cells)
+      for i, column in ipairs(result.columns) do
+        widths[i] = state.widths[column.property] or widths[i]
+      end
+    end
+    return widths
+  end
   local function append_rows(rows)
     local start = #lines
     if result.view_type == "cards" then
@@ -338,8 +350,7 @@ local function render(state, result)
         state.line_rows[line] = row
       end
     else
-      widths = widths or layout.table_widths(result.rows, result.columns, result.summary_cells)
-      local rendered_table, column_spans = layout.table_lines(rows, result.columns, widths)
+      local rendered_table, column_spans = layout.table_lines(rows, result.columns, table_widths())
       state.column_spans = column_spans
       vim.list_extend(lines, rendered_table)
       for index, row in ipairs(rows) do
@@ -379,8 +390,7 @@ local function render(state, result)
   end
 
   if result.summary_cells then
-    widths = widths or layout.table_widths(result.rows, result.columns, result.summary_cells)
-    local footer = layout.table_lines({ { cells = result.summary_cells } }, result.columns, widths)
+    local footer = layout.table_lines({ { cells = result.summary_cells } }, result.columns, table_widths())
     vim.list_extend(lines, footer, 2)
   end
 
@@ -570,6 +580,8 @@ local function refresh(state, rescan)
     date_format = state.scope.date_format,
     view_only = true,
     search = state.search,
+    properties = state.properties,
+    filter = state.filter,
     sort = state.sort,
     path = state.spec.context_path,
     revision = state.spec.context_path and context_revision(state.spec.context_path) or 0,
@@ -1259,8 +1271,8 @@ local function preview_image(state)
 end
 
 local function compare_with_cli(state)
-  if state.search or state.sort then
-    vim.notify("Clear the temporary filter and sort before comparing the saved view", vim.log.levels.WARN)
+  if state.search or state.sort or state.filter or state.properties then
+    vim.notify("Clear temporary filters, sort and columns before comparing the saved view", vim.log.levels.WARN)
     return
   end
   if
@@ -1327,6 +1339,30 @@ end
 local function install_actions(state)
   controls.install(state, refresh)
   local opts = { buffer = state.buf, silent = true }
+  for key, delta in pairs { ["+"] = 4, ["-"] = -4, ["="] = 0 } do
+    vim.keymap.set("n", key, function()
+      if not editable_table(state.result) then
+        return
+      end
+      local _, column = cell_under_cursor(state)
+      if not column then
+        vim.notify("Place the cursor on a table cell", vim.log.levels.WARN)
+        return
+      end
+      for i, current in ipairs(state.result.columns) do
+        if current == column then
+          local span = state.column_spans[i]
+          local width = span.finish - span.start + 1
+          state.widths[column.property] = delta ~= 0 and math.max(3, math.min(160, width + delta * vim.v.count1)) or nil
+          render(state, state.result)
+          local line = vim.fn.line "."
+          local col = vim.fn.virtcol2col(0, line, state.column_spans[i].start)
+          vim.api.nvim_win_set_cursor(0, { line, math.max(0, col - 1) })
+          return
+        end
+      end
+    end, vim.tbl_extend("force", opts, { desc = "Bases: resize column" }))
+  end
   local function board_motion(horizontal, vertical, fallback)
     return function()
       if state.board_mode or state.cards_mode then
@@ -1393,7 +1429,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, v view, s sort, / filter, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, s sort, / search, f filter rules, c columns, +/-/= resize/reset, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))
@@ -1439,6 +1475,7 @@ function M.open(spec, open_opts)
     line_groups = {},
     group_lines = {},
     collapsed = {},
+    widths = {},
     board_mode = false,
     board_cards = {},
     board_columns = {},
