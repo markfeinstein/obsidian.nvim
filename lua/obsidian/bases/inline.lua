@@ -24,6 +24,8 @@ end
 ---@field key string
 ---@field range obsidian.Range
 ---@field first_line integer?
+---@field collapsed boolean?
+---@field expanded boolean?
 ---@field anchor_row integer
 ---@field spec table|nil
 ---@field missing_name string?
@@ -46,6 +48,7 @@ end
 ---@field pending_focus { win: integer, line: integer, item: obsidian.bases.InlineItem }?
 ---@field row_ids table<integer, string>
 ---@field line_rows table<integer, table>
+---@field line_items table<integer, obsidian.bases.InlineItem>
 ---@field floats table<integer, integer> source window to floating window
 ---@field sources table<integer, integer> floating window to source window
 
@@ -160,7 +163,14 @@ end
 local function item_lines(item, width)
   local lines = { width = width }
   local result = item.result
-  if item.error then
+  if item.collapsed then
+    local label = item.error and "invalid" or "loading…"
+    if result then
+      label = ("%s · %s/%s"):format(result.view_name or "View", result.status, result.freshness)
+    end
+    append_line(lines, "Base · collapsed · " .. label, "Comment")
+    return lines
+  elseif item.error then
     append_line(lines, "Base · invalid", "DiagnosticError")
     append_line(lines, item.error, "DiagnosticError")
     return lines
@@ -171,7 +181,12 @@ local function item_lines(item, width)
 
   append_line(
     lines,
-    ("Base · %s · %s/%s"):format(result.view_name or "View", result.status, result.freshness),
+    ("Base · %s · %s/%s%s"):format(
+      result.view_name or "View",
+      result.status,
+      result.freshness,
+      item.expanded and " · expanded" or ""
+    ),
     result.status == "ready" and "Title" or "DiagnosticWarn"
   )
   local diagnostic_limit = math.max(1, math.floor(tonumber(opts().max_diagnostics) or 4))
@@ -183,17 +198,18 @@ local function item_lines(item, width)
     append_line(lines, "! " .. diagnostic, "DiagnosticWarn")
   end
 
+  local max_rows = item.expanded and math.huge or math.max(1, math.floor(tonumber(opts().max_rows) or 20))
   if result.status == "refreshing" and result.freshness == "current" then
     append_line(lines, "Loading results…", "Comment")
   elseif result.status == "invalid" or result.status == "backend_unavailable" or result.status == "unsupported" then
     if result.freshness == "stale" and #result.rows > 0 then
       append_line(lines, "Showing stale results", "DiagnosticWarn")
-      append_rows(lines, result, math.max(1, math.floor(tonumber(opts().max_rows) or 20)))
+      append_rows(lines, result, max_rows)
     elseif #(result.diagnostics or {}) == 0 then
       append_line(lines, "Results unavailable", "DiagnosticWarn")
     end
   else
-    append_rows(lines, result, math.max(1, math.floor(tonumber(opts().max_rows) or 20)))
+    append_rows(lines, result, max_rows)
   end
   return lines
 end
@@ -270,6 +286,29 @@ local function check_pending_focus(panel)
   end
 end
 
+local draw
+
+local function toggle_display(panel, expand)
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  local item = panel.line_items[line]
+  if not item then
+    return
+  end
+  panel.pending_focus = nil
+  local selected = panel.row_ids[line]
+  if expand then
+    item.expanded = item.collapsed or not item.expanded
+    item.collapsed = false
+  else
+    item.collapsed = not item.collapsed
+  end
+  draw(panel.state)
+  -- Keep the selected row if still visible, otherwise stay in this embed.
+  if not selected or panel.row_ids[vim.api.nvim_win_get_cursor(0)[1]] ~= selected then
+    vim.api.nvim_win_set_cursor(0, { item.first_line, 0 })
+  end
+end
+
 local function install_panel_actions(panel)
   local opts_ = { buffer = panel.buf, silent = true }
   for _, lhs in ipairs { "<CR>", "gd", "grd", "<C-]>" } do
@@ -294,6 +333,12 @@ local function install_panel_actions(panel)
       check_pending_focus(panel)
     end,
   })
+  vim.keymap.set("n", "za", function()
+    toggle_display(panel, false)
+  end, vim.tbl_extend("force", opts_, { desc = "Bases inline: toggle collapse" }))
+  vim.keymap.set("n", "zA", function()
+    toggle_display(panel, true)
+  end, vim.tbl_extend("force", opts_, { desc = "Bases inline: toggle all rows" }))
   vim.keymap.set("n", "q", function()
     return_to_source(panel)
   end, vim.tbl_extend("force", opts_, { desc = "Bases inline: return to note" }))
@@ -314,6 +359,7 @@ local function create_panel(state, anchor)
     width = 20,
     height = 1,
     line_rows = {},
+    line_items = {},
     row_ids = {},
     floats = {},
     sources = {},
@@ -509,7 +555,7 @@ local function schedule_panel_sync(state)
   end)
 end
 
-local function draw(state)
+draw = function(state)
   if states[state.buf] ~= state or not vim.api.nvim_buf_is_valid(state.buf) then
     return
   end
@@ -531,6 +577,7 @@ local function draw(state)
       return left.range.start_col < right.range.start_col
     end)
     local lines = { width = width }
+    local line_items = {}
     for index, item in ipairs(items) do
       if index > 1 then
         append_line(lines, "", "Normal")
@@ -539,6 +586,7 @@ local function draw(state)
       item.first_line = heading
       for _, line in ipairs(item_lines(item, width)) do
         lines[#lines + 1] = line
+        line_items[#lines] = item
         if line.row then
           -- Two embeds on one source line can both contain the same file.
           line.id = item.key .. "\0" .. line.row.path
@@ -552,6 +600,7 @@ local function draw(state)
       local safe_anchor = math.min(anchor, line_count - 1)
       local panel = state.panels[anchor] or create_panel(state, anchor)
       panel.anchor_row = safe_anchor
+      panel.line_items = line_items
       render_panel(panel, lines)
       local mark = panel.mark and vim.api.nvim_buf_get_extmark_by_id(state.buf, namespace, panel.mark, {})
       if not mark or mark[1] ~= safe_anchor or panel.height ~= #lines then
@@ -1014,6 +1063,20 @@ function M.at_cursor()
   end
 end
 
+---@param action "collapse"|"expand"|"reset"
+function M.set_display(action)
+  local item = M.at_cursor()
+  if not item then
+    return false
+  end
+  item.collapsed = action == "collapse"
+  if not item.collapsed then
+    item.expanded = action == "expand"
+  end
+  draw(M.get(0))
+  return true
+end
+
 function M.focus()
   local item = M.at_cursor()
   if not item then
@@ -1040,7 +1103,7 @@ function M.focus()
   vim.api.nvim_set_current_win(float)
   vim.w.obsidian_bases_return_view = view
   vim.api.nvim_win_set_cursor(float, { item.first_line, 0 })
-  if loading(item) then
+  if not item.collapsed and loading(item) then
     panel.pending_focus = { win = float, line = item.first_line, item = item }
   end
   return true

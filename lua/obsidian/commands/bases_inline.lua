@@ -9,6 +9,10 @@ return function(data)
     if not inline.focus() then
       require("obsidian.log").err "Place the cursor on a rendered Base"
     end
+  elseif action == "collapse" or action == "expand" or action == "reset" then
+    if not inline.set_display(action) then
+      require("obsidian.log").err "Place the cursor on a rendered Base"
+    end
   elseif action == "refresh" then
     inline.refresh(0, { rescan = true })
   elseif action == "toggle" then

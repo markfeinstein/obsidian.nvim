@@ -317,6 +317,78 @@ T["Enter focuses the first result, q returns to the embed, and Enter opens the s
   eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
 end
 
+T["za and zA affect only the focused embed and keep its selection when rows disappear"] = function()
+  child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
+  open_queue "![[Queue.base]] ![[Queue.base]]"
+  child.type_keys "$"
+  child.lua [[
+second = inline.at_cursor()
+serial = second.query.serial
+position = vim.api.nvim_win_get_cursor(source)
+]]
+  local function check_selection(count, path)
+    eq(count, child.lua_get "vim.tbl_count(panel.line_rows)")
+    eq(true, child.lua_get "panel.line_items[vim.fn.line('.')] == second")
+    if path then
+      eq(path, child.lua_get "panel.line_rows[vim.fn.line('.')].file.path")
+    else
+      eq(true, child.lua_get [[vim.api.nvim_get_current_line():find("collapsed", 1, true) ~= nil]])
+    end
+  end
+  child.type_keys "<CR>"
+  check_selection(2, "A.md")
+  child.type_keys "za"
+  check_selection(1)
+  child.type_keys "za"
+  check_selection(2, "A.md")
+  child.type_keys("zA", "G")
+  check_selection(3, "A much longer name.md")
+  child.type_keys "za"
+  check_selection(1)
+  child.type_keys "za"
+  check_selection(3, "A.md")
+  child.type_keys("G", "zA")
+  check_selection(2, "A.md")
+  child.type_keys "q"
+  eq(true, child.lua_get "vim.deep_equal(position, vim.api.nvim_win_get_cursor(0))")
+  eq(true, child.lua_get "second.query.serial == serial")
+  eq(false, child.bo.modified)
+end
+
+T["source commands collapse, expand and reset one fenced embed across refreshes"] = function()
+  child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
+  open_queue [=[![[Queue.base]]
+```base
+filters: 'status != null'
+views:
+  - type: list
+    name: All
+```]=]
+  child.api.nvim_win_set_cursor(0, { 4, 2 })
+  child.lua [[
+item = inline.at_cursor()
+fence = state.panels[item.anchor_row]
+serial = item.query.serial
+]]
+  child.cmd "Obsidian bases-inline collapse"
+  eq(1, child.lua_get "fence.height")
+  eq(0, child.lua_get "vim.tbl_count(fence.line_rows)")
+  child.cmd "Obsidian bases-inline focus"
+  eq(true, child.lua_get [[vim.api.nvim_get_current_line():find("collapsed", 1, true) ~= nil]])
+  child.type_keys "q"
+  eq({ 4, 2 }, child.api.nvim_win_get_cursor(0))
+  child.cmd "Obsidian bases-inline expand"
+  eq(2, child.lua_get "vim.tbl_count(fence.line_rows)")
+  eq(true, child.lua_get "item.query.serial == serial")
+  child.lua [[previous = item.query.current; inline.refresh(0)]]
+  h.child_wait(child, [[return item.query.current ~= previous]], { desc = "expanded embed refreshed" })
+  eq(2, child.lua_get "vim.tbl_count(fence.line_rows)")
+  child.cmd "Obsidian bases-inline reset"
+  eq(1, child.lua_get "vim.tbl_count(fence.line_rows)")
+  eq(1, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(false, child.bo.modified)
+end
+
 T["focuses a fenced Base from its body even when its results are below the viewport"] = function()
   open_queue("![[Queue.base]]\n```base\n" .. string.rep("# comment\n", 20) .. [=[
 filters: 'status == "waiting"'
