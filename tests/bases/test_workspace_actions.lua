@@ -542,4 +542,49 @@ views:
   eq(true, result.diagnostics[1]:find("Broken", 1, true) ~= nil)
 end
 
+T["reviews filtered-out pending edits without saving or opening unrelated buffers"] = function()
+  local paths = open {
+    ["Tasks.base"] = [[filters: 'status == "open"'
+views:
+  - type: table
+    order: [status]
+]],
+    ["One.md"] = "---\nstatus: open # keep\n---\nBody",
+    ["Other.md"] = "Unrelated",
+  }
+  child.lua(
+    [[
+    local b = vim.fn.bufadd(...)
+    vim.fn.bufload(b)
+    vim.api.nvim_buf_set_lines(b, 0, -1, false, {"unsaved"})
+    vim.ui.input = function(_, cb) cb("closed") end
+    vim.ui.select = function(items, opts, cb)
+      assert(#items == 1 and opts.format_item(items[1]) == "One.md")
+      cb(items[1])
+    end
+  ]],
+    { paths["Other.md"] }
+  )
+  child.type_keys "e"
+  h.child_wait(
+    child,
+    [[
+    local s = require("obsidian.bases.workspace").get(0)
+    return s.result.status == "ready" and s.result.matched_count == 0
+      and vim.fn.search("Pending edits: 1", "nw") > 0
+  ]]
+  )
+  local workspace = child.api.nvim_get_current_buf()
+  child.type_keys "P"
+  h.child_wait_for_buf_name(child, paths["One.md"])
+  eq(true, child.lua_get "vim.bo.modified")
+  eq("status: closed # keep", child.fn.getline(2))
+  eq("status: open # keep", vim.fn.readfile(paths["One.md"])[2])
+  child.cmd "write"
+  child.cmd "close"
+  eq(workspace, child.api.nvim_get_current_buf())
+  h.child_wait(child, [[return vim.fn.search("Pending edits:", "nw") == 0]])
+  eq("Unrelated", vim.fn.readfile(paths["Other.md"])[1])
+end
+
 return T

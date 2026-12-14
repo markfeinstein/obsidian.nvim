@@ -3,6 +3,7 @@ local buffer = require "obsidian.bases.buffer"
 local compat = require "obsidian.bases.compat"
 local compare = require "obsidian.bases.compare"
 local controls = require "obsidian.bases.controls"
+local pending = require "obsidian.bases.pending"
 local preview = require "obsidian.bases.preview"
 local edit = require "obsidian.bases.edit"
 local images = require "obsidian.bases.images"
@@ -285,6 +286,10 @@ local function render(state, result)
       or "Obsidian CLI comparison: not run · C compare explicitly",
     "<CR> open/toggle · ? help · r refresh · q close",
   }
+  local count = #pending.list(state.scope)
+  if count > 0 then
+    lines[#lines + 1] = ("Pending edits: %d · P review"):format(count)
+  end
   local controls_label = controls.description(state)
   if controls_label then
     lines[#lines + 1] = controls_label
@@ -1386,6 +1391,9 @@ local function install_actions(state)
       open_row(state)
     end
   end, vim.tbl_extend("force", opts, { desc = "Bases: open link or row" }))
+  vim.keymap.set("n", "P", function()
+    pending.show(state.scope)
+  end, vim.tbl_extend("force", opts, { desc = "Bases: review pending edits" }))
   vim.keymap.set("n", "e", function()
     edit_cell(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: edit property" }))
@@ -1433,7 +1441,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, v view, s sort, / search, f filter rules, c columns, +/-/= resize/reset, p note preview, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, s sort, / search, f filter rules, c columns, +/-/= resize/reset, p note preview, P pending edits, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))

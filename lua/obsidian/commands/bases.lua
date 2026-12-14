@@ -1,5 +1,13 @@
 return function(data)
   local bases = require "obsidian.bases"
+  if data.args == "--pending" then
+    local state = require("obsidian.bases.workspace").get(0)
+    local scope = state and state.scope or require("obsidian.bases.scope").capture(vim.api.nvim_buf_get_name(0))
+    if scope then
+      require("obsidian.bases.pending").show(scope)
+    end
+    return
+  end
   if data.args == "--raw" then
     require("obsidian.bases.standalone").open_raw()
     return

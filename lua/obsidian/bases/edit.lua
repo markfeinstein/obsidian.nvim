@@ -473,6 +473,7 @@ local function apply_patch(target, property, value, range, replacement)
     vim.api.nvim_buf_set_lines(bufnr, range.start_row, range.end_row, false, replacement)
   end
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  require("obsidian.bases.pending").mark(bufnr)
   vim.b[bufnr].obsidian_bases_patch = { tick = tick, path = vim.api.nvim_buf_get_name(bufnr) }
   return {
     bufnr = bufnr,

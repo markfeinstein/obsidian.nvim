@@ -139,6 +139,7 @@ function M.prompt(state, group_value, open)
       return refuse "the opened buffer is not empty and writable"
     end
     vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    require("obsidian.bases.pending").mark(vim.api.nvim_get_current_buf())
     vim.api.nvim_win_set_cursor(0, { #lines, 0 })
   end)
 end
