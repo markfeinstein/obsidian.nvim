@@ -25,6 +25,21 @@ local M = {}
 ---@field length integer
 ---@field replacement string
 
+-- Match search.resolve_note_async's configured exact filename candidates.
+-- Do not consult a different workspace if the user switches vaults mid-search.
+local function new_index(root)
+  local api = require "obsidian.api"
+  local opts = api._workspace_opts(api.find_workspace(root))
+  local dirs = {}
+  if opts.notes_subdir then
+    dirs[#dirs + 1] = opts.notes_subdir
+  end
+  if opts.daily_notes and opts.daily_notes.folder then
+    dirs[#dirs + 1] = opts.daily_notes.folder
+  end
+  return links.new(dirs)
+end
+
 -- Rename needs both the old and new namespace, including for didRenameFiles
 -- where the files have already moved. Never use fuzzy hits as rename targets.
 local function add(index, root, path)
@@ -41,7 +56,7 @@ end
 -- Resolve every fragment reference from the file that contains it against
 -- the same set of names, even when the buffer is unlisted or modified.
 function M.matcher_async(path, root, callback)
-  local index = links.new()
+  local index = new_index(root)
   add(index, root, path)
   search.find_async(root, Path.new(path).stem, {}, function(candidate)
     add(index, root, candidate)
@@ -57,7 +72,7 @@ end
 ---@param root obsidian.Path
 ---@param callback fun(path: string|false|nil)
 function M.resolve_async(target, source, root, callback)
-  local index = links.new()
+  local index = new_index(root)
   target = vim_uri.decode(target):gsub("\\", "/")
   search.find_async(root, vim.fs.basename(target), {}, function(path)
     add(index, root, path)
@@ -155,8 +170,8 @@ end
 ---@param callback fun(matches: obsidian.rename.LinkMatch[]?, err: string?)
 function M.find_async(path_pairs, dir, include_stems, callback)
   local context = {
-    before = links.new(),
-    after = links.new(),
+    before = new_index(dir),
+    after = new_index(dir),
     old = {},
     new = {},
     root = tostring(dir),

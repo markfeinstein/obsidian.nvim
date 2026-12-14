@@ -28,10 +28,11 @@ end
 ---@field paths table<string, string[]>
 ---@field note_paths table<string, string[]>
 ---@field aliases table<string, string[]>
+---@field note_dirs string[]? Additional exact paths for native note navigation.
 
 ---@return obsidian.index.LinkLookup
-function M.new()
-  return { paths = {}, note_paths = {}, aliases = {} }
+function M.new(note_dirs)
+  return { paths = {}, note_paths = {}, aliases = {}, note_dirs = note_dirs }
 end
 
 function M.add(lookup, path, relative)
@@ -50,7 +51,7 @@ function M.internal(target)
   return not uri.is_uri(target) and not vim.startswith(target, "//")
 end
 
-local function target_candidates(target, source_rel)
+local function target_candidates(target, source_rel, note_dirs)
   if target == "" or not M.internal(target) then
     return {}
   end
@@ -65,6 +66,11 @@ local function target_candidates(target, source_rel)
     -- Match native note navigation: exact sibling, vault path, unique suffix.
     if not vim.startswith(target, "/") then
       add(vim.fs.joinpath(vim.fs.dirname(source_rel), target), true)
+      if note_dirs then
+        for _, dir in ipairs(note_dirs) do
+          add(vim.fs.joinpath(dir, target), true)
+        end
+      end
     end
     add(target, vim.startswith(target, "/"))
   end
@@ -78,19 +84,31 @@ function M.resolve(target, source_rel, lookup)
 end
 
 function M.resolve_decoded(target, source_rel, lookup, prefer_md)
-  local candidates = target_candidates(target, source_rel)
+  local candidates = target_candidates(target, source_rel, lookup.note_dirs)
   -- Native navigation checks exact .md filenames before alternate extensions.
   -- Keep mixed-extension ambiguity visible in Bases; for an actual rename,
   -- target only the exact .md file navigation would open.
-  for _, candidate in ipairs(candidates) do
+  local exact
+  for i, candidate in ipairs(candidates) do
     local key = candidate.path:lower()
     local matches = lookup.paths[key]
     if not matches and not filetypes.kind(key) and lookup.paths[key .. ".md"] then
       matches = prefer_md and lookup.paths[key .. ".md"] or lookup.note_paths[key]
     end
     if matches then
-      return #matches == 1 and matches[1] or nil
+      if #matches ~= 1 or (exact and exact ~= matches[1]) then
+        return nil
+      end
+      -- The native sibling candidate wins. Otherwise never choose between
+      -- conflicting configured destinations for a file operation.
+      if i == 1 or not prefer_md then
+        return matches[1]
+      end
+      exact = matches[1]
     end
+  end
+  if exact then
+    return exact
   end
   for _, candidate in ipairs(candidates) do
     local key = candidate.path:lower()

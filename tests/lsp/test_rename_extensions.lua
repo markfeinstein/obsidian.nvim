@@ -114,25 +114,47 @@ T["Obsidian rename disambiguates a new short name and preserves a unique extensi
   )
 end
 
-T["LSP rename follows definition to an exact Markdown path before an alternate extension"] = function()
-  local root = child.Obsidian.dir
-  open({ ["A.md"] = "root", ["Nested/A.qmd"] = "sibling", ["Nested/Link.md"] = "[[A]] [[A.qmd]]" }, "Nested/Link.md")
-  child.lua [[Obsidian.opts.frontmatter.enabled = false]]
-  eq(
-    tostring(root / "A.md"),
-    h.child_await(
-      child,
-      [[
+for _, prefix in ipairs { "", "Notes/", "Daily/" } do
+  T["LSP rename follows definition to an exact Markdown path before an alternate extension in " .. prefix .. "A.md"] = function()
+    local root = child.Obsidian.dir
+    open(
+      { [prefix .. "A.md"] = "root", ["Nested/A.qmd"] = "sibling", ["Nested/Link.md"] = "[[A]] [[A.qmd]]" },
+      "Nested/Link.md"
+    )
+    child.lua [[
+    Obsidian.opts.frontmatter.enabled = false
+    Obsidian.opts.notes_subdir = "Notes"
+    Obsidian.opts.daily_notes.folder = "Daily"
+  ]]
+    eq(
+      tostring(root / (prefix .. "A.md")),
+      h.child_await(
+        child,
+        [[
     require("obsidian.lsp.handlers.definition")({
       textDocument = { uri = require("obsidian.compat").uri.from_buf(0) }, position = {line = 0, character = 2},
     }, function(_, locations) done(require("obsidian.compat").uri.to_fname(locations[1].uri)) end)
   ]]
+      )
     )
-  )
-  eq(true, lsp_rename "Next")
-  eq({ "root" }, h.read(root / "Next.md"))
-  eq({ "sibling" }, h.read(root / "Nested/A.qmd"))
-  eq({ "[[Next]] [[A.qmd]]" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
+    eq(true, lsp_rename "Next")
+    eq({ "root" }, h.read(root / (prefix .. "Next.md")))
+    eq({ "sibling" }, h.read(root / "Nested/A.qmd"))
+    eq({ "[[Next]] [[A.qmd]]" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
+  end
+end
+
+T["LSP rename refuses conflicting configured paths without a sibling"] = function()
+  local root = child.Obsidian.dir
+  open({ ["Notes/A.md"] = "note", ["Daily/A.md"] = "daily", ["Nested/Link.md"] = "[[A]]" }, "Nested/Link.md")
+  child.lua [[
+    Obsidian.opts.notes_subdir = "Notes"
+    Obsidian.opts.daily_notes.folder = "Daily"
+    require("obsidian.log").err = function() end
+  ]]
+  eq(false, lsp_rename "Moved")
+  eq({ "note" }, h.read(root / "Notes/A.md"))
+  eq({ "daily" }, h.read(root / "Daily/A.md"))
 end
 
 T["LSP rename uses a sibling before a root Base and preserves the named view"] = function()
