@@ -180,6 +180,10 @@ end
 -- If cursor is on a heading or in frontmatter, toggle the fold
 M.smart_action = function()
   local legacy = Obsidian.opts.legacy_commands
+  local inline = package.loaded["obsidian.bases.inline"]
+  if inline and inline.at_cursor() then
+    return "<cmd>lua require('obsidian.bases.inline').focus()<cr>"
+  end
   if
     vim.lsp.inlay_hint
     and type(vim.lsp.inlay_hint.get) == "function"

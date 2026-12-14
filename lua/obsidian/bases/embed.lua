@@ -143,6 +143,7 @@ end
 ---@field spec table|nil
 ---@field error string|nil
 ---@field kind "linked"|"fenced"
+---@field range obsidian.Range
 
 ---Discover every eligible Base embed in a Markdown buffer.
 ---@param buf integer|nil
@@ -173,6 +174,7 @@ function M.discover(buf)
           spec = spec,
           error = err,
           kind = "linked",
+          range = Range.new(row, match.col, row, match.end_col),
         }
       end
     end
@@ -189,6 +191,7 @@ function M.discover(buf)
         spec = spec,
         error = err,
         kind = "fenced",
+        range = region.range,
       }
     end
   end

@@ -55,7 +55,9 @@ require("obsidian").setup {
 
 When inline rendering is enabled, every eligible linked or fenced Base in an opened vault note evaluates automatically with the containing note pinned as `this.file`. Each result appears in a focusable scratch-buffer panel anchored below its definition. Blank virtual lines reserve screen space for the panel, so the Markdown buffer text, modified state, and on-disk bytes remain unchanged. Table and list views render natively. Other presentation types use an explicit bounded table fallback inline while remaining available in the full workspace.
 
-Click a panel or reach it with ordinary window navigation such as `<C-w>w`. Its rows are real selectable buffer lines with `cursorline` enabled. On a result row, `<CR>`, `gd`, `grd`, `<C-]>`, and `vim.lsp.buf.definition()` open the represented note or file in the containing note window. Press `q` to return to the note without opening a row.
+With the default Obsidian mappings, press `<CR>` on the embed or anywhere inside a fenced Base to focus its first result. If you use custom mappings, run `:Obsidian bases-inline focus`. You can also click a row or reach a visible panel with `<C-w>w`. Panels stay inside the note window as you scroll. Refreshes keep the previous rows visible until new results arrive.
+
+Use `j`/`k` to move and `V` to select real buffer lines. On a result row, `<CR>`, `gd`, `grd`, `<C-]>`, and `vim.lsp.buf.definition()` open the represented note or file in the containing note window. Press `q` to return to the note without opening a row.
 
 Use `:Obsidian bases-inline toggle`, `:Obsidian bases-inline refresh`, `:Obsidian bases-inline enable`, or `:Obsidian bases-inline disable` to control the current note. Manual refresh invalidates only the originating vault index before reevaluation. Inline output is bounded by `max_rows`, `max_width`, and `max_diagnostics`.
 

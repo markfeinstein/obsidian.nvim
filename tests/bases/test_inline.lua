@@ -169,6 +169,185 @@ return item and item.result and item.result.status == "ready"
   eq(false, second_text:find("A/Daily.md", 1, true) ~= nil)
 end
 
+local function open_queue(note)
+  use_real_worker()
+  local files = h.child_mock_vault_contents(child, {
+    ["Queue.base"] = [[filters: 'status != null'
+views:
+  - type: table
+    name: Queue
+    order: [file.name, status]
+    groupBy:
+      property: status
+      direction: ASC
+]],
+    ["Dashboard.md"] = note,
+    ["A.md"] = "---\nstatus: new\n---",
+    ["A much longer name.md"] = "---\nstatus: waiting\n---",
+  })
+  child.lua [[
+Obsidian.opts.bases.inline.enabled = true
+vim.cmd.runtime "plugin/obsidian.lua"
+vim.cmd "set number columns=55 lines=22 mouse=a"
+]]
+  child.cmd("edit " .. vim.fn.fnameescape(files["Dashboard.md"]))
+  h.child_wait(
+    child,
+    [[
+inline = require "obsidian.bases.inline"
+state = inline.get(0)
+if not state then return false end
+for _, item in pairs(state.items) do
+  if not item.result or item.result.status ~= "ready" then return false end
+end
+source = vim.api.nvim_get_current_win()
+panel = state.panels[0]
+return panel and panel.floats[source] ~= nil
+]],
+    { timeout = 5000, desc = "visible Queue results" }
+  )
+  return files
+end
+
+T["clips panels to their own screen rows while scrolling past other embeds"] = function()
+  open_queue("![[Queue.base]]\nafter\n" .. string.rep("other\n", 28) .. "![[Queue.base]]\nlast")
+  local function check_visible(anchor, text)
+    h.child_wait(
+      child,
+      ([[
+vim.cmd.redraw()
+local float = state.panels[%d].floats[source]
+if not float then return false end
+local p = vim.api.nvim_win_get_position(float)
+local info = vim.fn.getwininfo(source)[1]
+return p[1] == vim.fn.screenpos(source, %d, 1).row and p[2] == info.textoff
+  and p[2] + vim.api.nvim_win_get_width(float) <= info.width
+  and p[1] + vim.api.nvim_win_get_height(float) <= info.height
+]]):format(anchor, anchor + 1),
+      { desc = "panel inside note window" }
+    )
+    local screen = vim.tbl_map(table.concat, child.get_screenshot().text)
+    eq(true, table.concat(screen, "\n"):find(text, 1, true) ~= nil)
+    eq(1, child.lua_get [[#vim.fn.win_findbuf(state.panels[0].buf) + #vim.fn.win_findbuf(state.panels[30].buf)]])
+  end
+  check_visible(0, "after")
+  child.type_keys "G"
+  check_visible(30, "last")
+  child.type_keys "gg"
+  check_visible(0, "after")
+end
+
+T["moves the next panel when folding hides a Base without moving the cursor"] = function()
+  open_queue "![[Queue.base]]\n# Heading\n![[Queue.base]]\nbody\n![[Queue.base]]\nafter"
+  child.cmd "setlocal foldmethod=manual"
+  child.api.nvim_win_set_cursor(0, { 2, 0 })
+  child.cmd "2,4fold"
+  h.child_wait(
+    child,
+    [[
+vim.cmd.redraw()
+local win = state.panels[4].floats[source]
+return not state.panels[2].floats[source] and win
+  and vim.api.nvim_win_get_position(win)[1] == vim.fn.screenpos(source, 5, 1).row
+]],
+    { desc = "folded Base hidden and next Base realigned" }
+  )
+  child.type_keys "zo"
+  h.child_wait(child, [[return state.panels[2].floats[source] ~= nil]], { desc = "unfolded Base" })
+end
+
+T["clicks the correct result in a partially scrolled panel"] = function()
+  local files = open_queue("![[Queue.base]]\nafter\n" .. string.rep("other\n", 28))
+  child.type_keys("<C-e>", "<C-e>", "<C-e>")
+  h.child_wait(
+    child,
+    [[
+vim.cmd.redraw()
+local pos = vim.fn.screenpos(source, 2, 1)
+return pos.row > 1 and vim.fn.screenstring(pos.row - 1, pos.col) == "A"
+]],
+    { desc = "clipped panel ends above the next line" }
+  )
+  child.lua [[
+local pos = vim.fn.screenpos(source, 2, 1)
+vim.api.nvim_input_mouse("left", "press", "", 0, pos.row - 2, pos.col - 1)
+vim.api.nvim_input_mouse("left", "release", "", 0, pos.row - 2, pos.col - 1)
+]]
+  h.child_wait(child, [[return vim.api.nvim_get_current_buf() == panel.buf]], { desc = "clicked panel" })
+  child.type_keys "<CR>"
+  h.child_wait_for_buf_name(child, files["A much longer name.md"])
+end
+
+T["keeps grouped columns aligned and leaves identical results untouched across refresh"] = function()
+  open_queue "![[Queue.base]]"
+  eq(
+    true,
+    child.lua [[
+local headers = {}
+for _, line in ipairs(vim.api.nvim_buf_get_lines(panel.buf, 0, -1, false)) do
+  if line:find("file.name", 1, true) then headers[#headers + 1] = line end
+end
+return #headers == 2 and headers[1] == headers[2]
+]]
+  )
+  child.lua [[
+local item = vim.tbl_values(state.items)[1]
+previous = item.query.current
+tick = vim.api.nvim_buf_get_changedtick(panel.buf)
+marks = vim.api.nvim_buf_get_extmarks(state.buf, inline._namespace, 0, -1, {})
+inline.refresh(0)
+]]
+  h.child_wait(child, [[return vim.tbl_values(state.items)[1].query.current ~= previous]], { desc = "fresh query" })
+  eq(true, child.lua_get "tick == vim.api.nvim_buf_get_changedtick(panel.buf)")
+  eq(
+    true,
+    child.lua_get "vim.deep_equal(marks, vim.api.nvim_buf_get_extmarks(state.buf, inline._namespace, 0, -1, {}))"
+  )
+end
+
+T["Enter focuses the first result, q returns to the embed, and Enter opens the selected file"] = function()
+  local files = open_queue "![[Queue.base]]\nafter"
+  child.type_keys "<CR>"
+  eq("obsidian-bases-inline", child.bo.filetype)
+  eq("A.md", child.lua_get "panel.line_rows[vim.fn.line('.')].file.path")
+  child.type_keys "q"
+  eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
+  child.type_keys("<CR>", "G", "<CR>")
+  h.child_wait_for_buf_name(child, files["A much longer name.md"])
+  eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
+end
+
+T["focuses a fenced Base from its body even when its results are below the viewport"] = function()
+  open_queue("![[Queue.base]]\n```base\n" .. string.rep("# comment\n", 20) .. [=[
+filters: 'status == "waiting"'
+views:
+  - type: list
+    name: Waiting
+    order: [file.name]
+```]=])
+  child.api.nvim_win_set_cursor(0, { 3, 1 })
+  child.cmd "Obsidian bases-inline focus"
+  eq("obsidian-bases-inline", child.bo.filetype)
+  eq(
+    "A much longer name.md",
+    child.lua_get "inline._panels[vim.api.nvim_get_current_buf()].line_rows[vim.fn.line('.')].file.path"
+  )
+  child.type_keys "q"
+  eq({ 3, 1 }, child.api.nvim_win_get_cursor(0))
+end
+
+T["keeps the selection in the same Base when two embeds share a line and result path"] = function()
+  open_queue "![[Queue.base]] ![[Queue.base]]"
+  child.type_keys("$", "<CR>")
+  eq("obsidian-bases-inline", child.bo.filetype)
+  eq("A.md", child.lua_get "panel.line_rows[vim.fn.line('.')].file.path")
+  h.write("---\nstatus: new\n---", child.Obsidian.dir / "B.md")
+  child.lua [[inline.refresh(state.buf, { rescan = true })]]
+  h.child_wait(child, [[return vim.tbl_count(panel.line_rows) == 6]], { desc = "both Bases refreshed" })
+  eq("A.md", child.lua_get "panel.line_rows[vim.fn.line('.')].file.path")
+  eq(true, child.lua_get "vim.fn.line('.') > vim.fn.line('$') / 2")
+end
+
 T["refreshes from unsaved vault data and distinguishes empty and unsupported results"] = function()
   use_real_worker()
   local files = h.child_mock_vault_contents(child, {

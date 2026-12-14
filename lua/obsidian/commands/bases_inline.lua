@@ -5,6 +5,10 @@ return function(data)
     inline.attach(0)
   elseif action == "disable" then
     inline.disable(0)
+  elseif action == "focus" then
+    if not inline.focus() then
+      require("obsidian.log").err "Place the cursor on a rendered Base"
+    end
   elseif action == "refresh" then
     inline.refresh(0, { rescan = true })
   elseif action == "toggle" then

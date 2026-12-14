@@ -2,6 +2,7 @@ local all_files = require "obsidian.index.files"
 local base_embed = require "obsidian.bases.embed"
 local layout = require "obsidian.bases.layout"
 local query = require "obsidian.bases.query"
+local Range = require "obsidian.range"
 local vault_scope = require "obsidian.bases.scope"
 local watchfiles = require "obsidian.lsp.watchfiles"
 
@@ -20,6 +21,8 @@ end
 
 ---@class obsidian.bases.InlineItem
 ---@field key string
+---@field range obsidian.Range
+---@field first_line integer?
 ---@field anchor_row integer
 ---@field spec table|nil
 ---@field error string|nil
@@ -34,6 +37,10 @@ end
 ---@field anchor_row integer
 ---@field width integer
 ---@field height integer
+---@field mark integer?
+---@field text string[]?
+---@field highlights string[]?
+---@field row_ids table<integer, string>
 ---@field line_rows table<integer, table>
 ---@field floats table<integer, integer> source window to floating window
 ---@field sources table<integer, integer> floating window to source window
@@ -46,6 +53,7 @@ end
 ---@field panel_sync_pending boolean
 ---@field timer uv.uv_timer_t|nil
 ---@field generation integer
+---@field tick integer?
 
 local function opts()
   local configured = Obsidian and Obsidian.opts and Obsidian.opts.bases
@@ -68,12 +76,13 @@ local function inline_width(buf)
   local width
   for _, win in ipairs(vim.fn.win_findbuf(buf)) do
     if vim.api.nvim_win_is_valid(win) then
-      width = math.min(width or math.huge, vim.api.nvim_win_get_width(win))
+      local info = vim.fn.getwininfo(win)[1]
+      width = math.min(width or math.huge, info.width - info.textoff)
     end
   end
   width = width or vim.o.columns
   local maximum = math.max(20, math.floor(tonumber(opts().max_width) or 100))
-  return math.max(20, math.min(maximum, width - 4))
+  return math.max(1, math.min(maximum, width))
 end
 
 local function append_line(lines, text, hl, row)
@@ -84,11 +93,7 @@ local function append_line(lines, text, hl, row)
   }
 end
 
-local function append_table(lines, rows, columns)
-  if #rows == 0 then
-    return
-  end
-  local widths = layout.fit_table_widths(layout.table_widths(rows, columns), lines.width)
+local function append_table(lines, rows, columns, widths)
   local rendered = layout.table_lines(rows, columns, widths)
   for index, line in ipairs(rendered) do
     local row = index > 2 and rows[index - 2] or nil
@@ -110,31 +115,29 @@ local function append_rows(lines, result, max_rows)
     append_line(lines, ("View type %q uses inline table fallback"):format(view_type), "DiagnosticWarn")
   end
 
-  local function append_batch(rows)
+  -- Measure only the displayed rows, but use one set of columns across groups.
+  local batches, visible = {}, {}
+  for _, group in ipairs(result.groups or { { rows = result.rows } }) do
     if remaining <= 0 then
-      return
+      break
     end
-    local batch = vim.list_slice(rows, 1, math.min(#rows, remaining))
+    local batch = vim.list_slice(group.rows, 1, math.min(#group.rows, remaining))
+    batches[#batches + 1] = { group = group, rows = batch }
+    vim.list_extend(visible, batch)
     remaining = remaining - #batch
-    if use_list then
-      for index, line in ipairs(layout.list_lines(batch)) do
-        append_line(lines, line, "Normal", batch[index])
-      end
-    else
-      append_table(lines, batch, result.columns)
-    end
   end
-
-  if result.groups then
-    for _, group in ipairs(result.groups) do
-      if remaining <= 0 then
-        break
-      end
-      append_line(lines, ("%s (%d)"):format(group.label, #group.rows), "Special")
-      append_batch(group.rows)
+  local widths = not use_list and layout.fit_table_widths(layout.table_widths(visible, result.columns), lines.width)
+  for _, batch in ipairs(batches) do
+    if result.groups then
+      append_line(lines, ("%s (%d)"):format(batch.group.label, #batch.group.rows), "Special")
     end
-  else
-    append_batch(result.rows)
+    if use_list then
+      for index, line in ipairs(layout.list_lines(batch.rows)) do
+        append_line(lines, line, "Normal", batch.rows[index])
+      end
+    elseif #batch.rows > 0 then
+      append_table(lines, batch.rows, result.columns, widths)
+    end
   end
 
   if remaining == 0 and #result.rows > max_rows then
@@ -211,7 +214,11 @@ end
 local function return_to_source(panel)
   local source = panel_source_win(panel)
   if source then
+    local view = vim.w.obsidian_bases_return_view
     vim.api.nvim_set_current_win(source)
+    if view then
+      vim.fn.winrestview(view)
+    end
     return true
   end
   return false
@@ -241,6 +248,13 @@ local function install_panel_actions(panel)
       end
     end, vim.tbl_extend("force", opts_, { desc = "Bases inline: open row" }))
   end
+  vim.api.nvim_create_autocmd("WinLeave", {
+    group = global_group,
+    buffer = panel.buf,
+    callback = function()
+      vim.w.obsidian_bases_return_view = nil
+    end,
+  })
   vim.keymap.set("n", "q", function()
     return_to_source(panel)
   end, vim.tbl_extend("force", opts_, { desc = "Bases inline: return to note" }))
@@ -261,6 +275,7 @@ local function create_panel(state, anchor, root)
     width = 20,
     height = 1,
     line_rows = {},
+    row_ids = {},
     floats = {},
     sources = {},
   }
@@ -275,6 +290,9 @@ end
 
 local function dispose_panel(panel)
   close_panel_floats(panel)
+  if panel.mark and vim.api.nvim_buf_is_valid(panel.state.buf) then
+    vim.api.nvim_buf_del_extmark(panel.state.buf, namespace, panel.mark)
+  end
   panels_by_buf[panel.buf] = nil
   if vim.api.nvim_buf_is_valid(panel.buf) then
     pcall(vim.api.nvim_buf_delete, panel.buf, { force = true })
@@ -282,77 +300,142 @@ local function dispose_panel(panel)
 end
 
 local function render_panel(panel, lines)
-  local text = {}
-  panel.line_rows = {}
+  local text, highlights, rows, ids = {}, {}, {}, {}
   for index, line in ipairs(lines) do
-    text[index] = line.text
-    if line.row then
-      panel.line_rows[index] = line.row
+    text[index], highlights[index], rows[index], ids[index] = line.text, line.hl, line.row, line.id
+  end
+  local previous = panel.row_ids
+  panel.line_rows, panel.row_ids = rows, ids
+  panel.width = lines.width
+  if
+    vim.deep_equal(panel.text, text)
+    and vim.deep_equal(panel.highlights, highlights)
+    and vim.deep_equal(previous, ids)
+  then
+    return
+  end
+  local selected = {}
+  for _, float in pairs(panel.floats) do
+    if vim.api.nvim_win_is_valid(float) then
+      selected[float] = previous[vim.api.nvim_win_get_cursor(float)[1]]
     end
   end
-  if #text == 0 then
-    text[1] = ""
-  end
+  panel.text, panel.highlights = text, highlights
   vim.bo[panel.buf].modifiable = true
   vim.bo[panel.buf].readonly = false
   vim.api.nvim_buf_set_lines(panel.buf, 0, -1, false, text)
   vim.bo[panel.buf].modifiable = false
   vim.bo[panel.buf].readonly = true
   vim.api.nvim_buf_clear_namespace(panel.buf, panel_namespace, 0, -1)
-  for index, line in ipairs(lines) do
-    vim.api.nvim_buf_set_extmark(panel.buf, panel_namespace, index - 1, 0, {
-      line_hl_group = line.hl,
-    })
+  for index, hl in ipairs(highlights) do
+    if hl ~= "Normal" then
+      vim.api.nvim_buf_set_extmark(panel.buf, panel_namespace, index - 1, 0, { line_hl_group = hl })
+    end
   end
-  panel.width = lines.width
-  panel.height = math.max(1, #text)
+  for float, id in pairs(selected) do
+    for line, candidate in pairs(ids) do
+      if candidate == id then
+        vim.api.nvim_win_set_cursor(float, { line, vim.api.nvim_win_get_cursor(float)[2] })
+        break
+      end
+    end
+  end
+end
+
+-- A bufpos float gets clamped back onto the screen when its anchor scrolls
+-- away. Instead intersect the reserved lines with this window's text area.
+local function placement(panel, info, view)
+  local mark = vim.api.nvim_buf_get_extmark_by_id(panel.state.buf, namespace, panel.mark, {})
+  local anchor = mark[1]
+  local top = view.topline - 1
+  if not anchor or anchor < top - 1 or anchor >= info.botline or vim.fn.foldclosed(anchor + 1) ~= -1 then
+    return
+  end
+  local row = view.topfill - panel.height
+  if anchor >= top then
+    row = view.topfill
+      + vim.api.nvim_win_text_height(info.winid, {
+        start_row = top,
+        start_vcol = view.skipcol,
+        end_row = anchor,
+      }).all
+  end
+  local start = math.max(0, row)
+  local height = math.min(info.height, row + panel.height) - start
+  local width = math.min(panel.width, info.width - info.textoff)
+  if height > 0 and width > 0 then
+    return {
+      relative = "win",
+      win = info.winid,
+      row = start,
+      col = info.textoff,
+      width = width,
+      height = height,
+    },
+      start - row
+  end
+end
+
+local function sync_panel(panel, source, config, offset)
+  local float = panel.floats[source]
+  if not config then
+    if float then
+      close_panel_floats(panel, source)
+    end
+    return
+  end
+  if float and vim.api.nvim_win_is_valid(float) then
+    local old = vim.api.nvim_win_get_config(float)
+    if old.row ~= config.row or old.col ~= config.col or old.width ~= config.width or old.height ~= config.height then
+      vim.api.nvim_win_set_config(float, config)
+    elseif vim.w[float].obsidian_bases_offset == offset then
+      return
+    end
+  else
+    config.style = "minimal"
+    config.border = "none"
+    config.zindex = 45
+    config.noautocmd = true
+    float = vim.api.nvim_open_win(panel.buf, false, config)
+    panel.floats[source] = float
+    panel.sources[float] = source
+    vim.wo[float].signcolumn = "no"
+    vim.wo[float].wrap = false
+    vim.wo[float].scrolloff = 0
+    vim.wo[float].winbar = ""
+    vim.wo[float].cursorline = true
+    vim.wo[float].cursorlineopt = "line"
+    vim.wo[float].winhl = "Normal:Normal,EndOfBuffer:Normal"
+    vim.wo[float].winfixbuf = true
+  end
+  vim.w[float].obsidian_bases_offset = offset
+  -- With the anchor just above the viewport, topfill shows the tail.
+  if float ~= vim.api.nvim_get_current_win() then
+    vim.api.nvim_win_call(float, function()
+      local line = math.max(offset + 1, math.min(vim.fn.line ".", offset + config.height))
+      vim.fn.winrestview { topline = offset + 1, lnum = line }
+    end)
+  end
 end
 
 local function sync_panel_windows(state)
-  if states[state.buf] ~= state or not state.enabled then
+  if states[state.buf] ~= state or not state.enabled or not next(state.panels) then
     return
   end
   local visible = {}
   for _, source in ipairs(vim.fn.win_findbuf(state.buf)) do
-    if vim.api.nvim_win_is_valid(source) then
-      visible[source] = true
-      for _, panel in pairs(state.panels) do
-        local config = {
-          relative = "win",
-          win = source,
-          bufpos = { panel.anchor_row, 0 },
-          row = 1,
-          col = 0,
-          width = panel.width,
-          height = panel.height,
-          focusable = true,
-          mouse = true,
-          style = "minimal",
-          border = "rounded",
-          title = " Base ",
-          title_pos = "left",
-          zindex = 45,
-        }
-        local float = panel.floats[source]
-        if float and vim.api.nvim_win_is_valid(float) then
-          vim.api.nvim_win_set_config(float, config)
-        else
-          float = vim.api.nvim_open_win(panel.buf, false, config)
-          panel.floats[source] = float
-          panel.sources[float] = source
+    visible[source] = true
+    if vim.api.nvim_win_get_tabpage(source) == vim.api.nvim_get_current_tabpage() then
+      local configs, offsets = {}, {}
+      vim.api.nvim_win_call(source, function()
+        local info = vim.fn.getwininfo(source)[1]
+        local view = vim.fn.winsaveview()
+        for _, panel in pairs(state.panels) do
+          configs[panel], offsets[panel] = placement(panel, info, view)
         end
-        vim.wo[float].number = false
-        vim.wo[float].relativenumber = false
-        vim.wo[float].signcolumn = "no"
-        vim.wo[float].foldcolumn = "0"
-        vim.wo[float].statuscolumn = ""
-        vim.wo[float].wrap = false
-        vim.wo[float].cursorline = true
-        vim.wo[float].cursorlineopt = "line"
-        vim.wo[float].winhl = "Normal:Normal,FloatBorder:Comment,EndOfBuffer:Normal"
-        pcall(function()
-          vim.wo[float].winfixbuf = true
-        end)
+      end)
+      for _, panel in pairs(state.panels) do
+        sync_panel(panel, source, configs[panel], offsets[panel])
       end
     end
   end
@@ -380,7 +463,6 @@ local function draw(state)
   if states[state.buf] ~= state or not vim.api.nvim_buf_is_valid(state.buf) then
     return
   end
-  vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
   if not state.enabled or not vim.api.nvim_buf_is_loaded(state.buf) then
     return
   end
@@ -396,7 +478,7 @@ local function draw(state)
   local seen = {}
   for anchor, items in pairs(grouped) do
     table.sort(items, function(left, right)
-      return left.key < right.key
+      return left.range.start_col < right.range.start_col
     end)
     local lines = { width = width }
     local root
@@ -404,7 +486,18 @@ local function draw(state)
       if index > 1 then
         append_line(lines, "", "Normal")
       end
-      vim.list_extend(lines, item_lines(item, width))
+      local heading = #lines + 1
+      item.first_line = heading
+      for _, line in ipairs(item_lines(item, width)) do
+        lines[#lines + 1] = line
+        if line.row then
+          -- Two embeds on one source line can both contain the same file.
+          line.id = item.key .. "\0" .. line.row.path
+          if item.first_line == heading then
+            item.first_line = #lines
+          end
+        end
+      end
       root = root or (item.spec and item.spec.scope and item.spec.scope.vault or nil)
     end
     if #lines > 0 and line_count > 0 then
@@ -412,14 +505,18 @@ local function draw(state)
       local panel = state.panels[anchor] or create_panel(state, anchor, root)
       panel.anchor_row = safe_anchor
       render_panel(panel, lines)
-      local reserved = {}
-      for _ = 1, panel.height + 2 do
-        reserved[#reserved + 1] = { { "", "Normal" } }
+      local mark = panel.mark and vim.api.nvim_buf_get_extmark_by_id(state.buf, namespace, panel.mark, {})
+      if not mark or mark[1] ~= safe_anchor or panel.height ~= #lines then
+        panel.height = #lines
+        local reserved = {}
+        for _ = 1, panel.height do
+          reserved[#reserved + 1] = { { "", "Normal" } }
+        end
+        panel.mark = vim.api.nvim_buf_set_extmark(state.buf, namespace, safe_anchor, 0, {
+          id = panel.mark,
+          virt_lines = reserved,
+        })
       end
-      vim.api.nvim_buf_set_extmark(state.buf, namespace, safe_anchor, 0, {
-        virt_lines = reserved,
-        virt_lines_above = false,
-      })
       seen[anchor] = true
     end
   end
@@ -479,12 +576,20 @@ local function refresh_item(state, item)
     config_dir = item.spec.scope.config_dir,
     ignore_filters = vim.deepcopy(item.spec.scope.ignore_filters),
   }
+  local starting = true
   local function accept(result)
     if states[state.buf] ~= state or state.items[item.key] ~= item or item.token ~= token then
       return
     end
+    -- Keep the last frame while evaluating. A pending refresh is not a
+    -- change to the table, and every terminal status still replaces it.
+    if result.status == "refreshing" and item.result then
+      return
+    end
     item.result = result
-    draw(state)
+    if not starting then
+      draw(state)
+    end
   end
 
   if item.query and item.query_key == key then
@@ -497,8 +602,8 @@ local function refresh_item(state, item)
     item.query_key = key
     item.query = query.new(definition, context, accept)
   end
-  item.result = item.query.current
   item.query:refresh()
+  starting = false
 end
 
 local function refresh_now(state, rescan)
@@ -519,6 +624,7 @@ local function refresh_now(state, rescan)
         result = nil,
         token = 0,
       }
+    item.range = discovered.range
     item.anchor_row = discovered.anchor_row
     item.spec = discovered.spec
     item.error = discovered.error
@@ -530,12 +636,12 @@ local function refresh_now(state, rescan)
   end
 
   state.items = next_items
+  state.tick = vim.api.nvim_buf_get_changedtick(state.buf)
   for key, item in pairs(previous) do
     if not next_items[key] then
       dispose_item(item)
     end
   end
-  draw(state)
   for _, item in pairs(next_items) do
     refresh_item(state, item)
   end
@@ -630,6 +736,17 @@ local function ensure_global_lifecycle()
         end
       end,
     })
+    -- Folds and wrapping can change without a scroll or cursor event.
+    -- Never modify windows during redraw: coalesce the measurement afterwards.
+    vim.api.nvim_set_decoration_provider(namespace, {
+      on_win = function(_, _, buf)
+        local state = states[buf]
+        if state and next(state.panels) then
+          schedule_panel_sync(state)
+        end
+        return false
+      end,
+    })
     vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
       group = global_group,
       callback = function()
@@ -676,7 +793,10 @@ function M.attach(buf)
     }
     states[buf] = state
   else
-    state.enabled = true
+    -- BufEnter also runs on return from a panel. Source changes have their
+    -- own refresh handlers; moving focus must not start another query.
+    schedule_panel_sync(state)
+    return
   end
   vim.b[buf].obsidian_bases_inline_disabled = false
   refresh_now(state, false)
@@ -758,6 +878,49 @@ function M.get(buf)
   return states[buf]
 end
 
+---@return obsidian.bases.InlineItem?
+function M.at_cursor()
+  local state = M.get(0)
+  if not state or state.tick ~= vim.api.nvim_buf_get_changedtick(0) then
+    return
+  end
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  for _, item in pairs(state.items) do
+    if Range.contains_pos(item.range, { row = cursor[1] - 1, col = cursor[2] }) then
+      return item
+    end
+  end
+end
+
+function M.focus()
+  local item = M.at_cursor()
+  if not item then
+    return false
+  end
+  local state = M.get(0)
+  local panel = state.panels[item.anchor_row]
+  local source = vim.api.nvim_get_current_win()
+  sync_panel_windows(state)
+  local float = panel.floats[source]
+  local view
+  if not float or vim.api.nvim_win_get_height(float) < item.first_line then
+    view = vim.fn.winsaveview()
+    -- The closing fence or the first result may be below the viewport.
+    vim.api.nvim_win_set_cursor(source, { item.anchor_row + 1, 0 })
+    vim.cmd "normal! zt"
+    sync_panel_windows(state)
+    float = panel.floats[source]
+  end
+  if not float then
+    vim.fn.winrestview(view)
+    return false
+  end
+  vim.api.nvim_set_current_win(float)
+  vim.w.obsidian_bases_return_view = view
+  vim.api.nvim_win_set_cursor(float, { item.first_line, 0 })
+  return true
+end
+
 function M.enabled_by_default()
   return opts().enabled == true
 end
@@ -788,6 +951,7 @@ function M.stop()
     unregister_watchfiles = nil
   end
   if global_group then
+    vim.api.nvim_set_decoration_provider(namespace, {})
     pcall(vim.api.nvim_del_augroup_by_id, global_group)
     global_group = nil
   end
