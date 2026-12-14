@@ -305,6 +305,38 @@ inline.refresh(0)
   )
 end
 
+T["renders one aligned non-navigable table summary below bounded grouped results"] = function()
+  child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
+  open_queue "![[Queue.base]]"
+  child.lua [[
+item = inline.at_cursor()
+item.query.callback(vim.tbl_extend("force", item.result, { summary_cells = { "Entire queue", "Filled: 2" } }))
+]]
+  eq(1, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(true, child.lua_get [[panel.text[panel.height]:find("Entire queue │ Filled: 2", 1, true) == 1]])
+  eq(true, child.lua_get [[panel.text[panel.height - 2]:find("more rows", 1, true) ~= nil]])
+  eq(true, child.lua_get [[inline.definition_path(panel.buf, { line = panel.height - 1, character = 0 }) == nil]])
+  child.type_keys("<CR>", "G", "zA")
+  eq(2, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(true, child.lua_get [[panel.text[panel.height]:find("^Entire queue +│ Filled: 2") == 1]])
+  eq(true, child.lua_get "panel.line_rows[panel.height] == nil")
+  child.type_keys "q"
+end
+
+T["shows an empty table's summary but never adds a footer to list views"] = function()
+  open_queue "![[Queue.base]]"
+  child.lua [[
+item = inline.at_cursor()
+empty = { status = "ready", freshness = "current", view_type = "table", rows = {},
+  columns = { { label = "status" } }, summary_cells = { "Filled: 0" } }
+item.query.callback(empty)
+]]
+  eq(true, child.lua_get [[panel.text[2] == "No results" and panel.text[panel.height] == "Filled: 0"]])
+  eq(0, child.lua_get "vim.tbl_count(panel.line_rows)")
+  child.lua [[item.query.callback(vim.tbl_extend("force", empty, { view_type = "list" }))]]
+  eq(2, child.lua_get "panel.height")
+end
+
 T["Enter focuses the first result, q returns to the embed, and Enter opens the selected file"] = function()
   local files = open_queue "![[Queue.base]]\nafter"
   child.type_keys "<CR>"

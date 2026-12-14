@@ -118,13 +118,16 @@ local function append_table(lines, rows, columns, widths)
 end
 
 local function append_rows(lines, result, max_rows)
+  local view_type = result.view_type or "table"
+  local summary = view_type == "table" and #(result.summary_cells or {}) > 0 and { cells = result.summary_cells } or nil
   if #result.rows == 0 then
     append_line(lines, "No results", "Comment")
-    return
+    if not summary then
+      return
+    end
   end
 
   local remaining = max_rows
-  local view_type = result.view_type or "table"
   local use_list = view_type == "list"
   if view_type ~= "table" and view_type ~= "list" then
     append_line(lines, ("View type %q uses inline table fallback"):format(view_type), "DiagnosticWarn")
@@ -140,6 +143,9 @@ local function append_rows(lines, result, max_rows)
     batches[#batches + 1] = { group = group, rows = batch }
     vim.list_extend(visible, batch)
     remaining = remaining - #batch
+  end
+  if summary then
+    visible[#visible + 1] = summary
   end
   local widths = not use_list and layout.fit_table_widths(layout.table_widths(visible, result.columns), lines.width)
   for _, batch in ipairs(batches) do
@@ -157,6 +163,11 @@ local function append_rows(lines, result, max_rows)
 
   if remaining == 0 and #result.rows > max_rows then
     append_line(lines, ("… %d more rows"):format(#result.rows - max_rows), "Comment")
+  end
+  if summary then
+    local footer = layout.table_lines({ summary }, result.columns, widths)
+    append_line(lines, footer[2], "Comment")
+    append_line(lines, footer[3], "Special")
   end
 end
 
@@ -202,7 +213,7 @@ local function item_lines(item, width)
   if result.status == "refreshing" and result.freshness == "current" then
     append_line(lines, "Loading results…", "Comment")
   elseif result.status == "invalid" or result.status == "backend_unavailable" or result.status == "unsupported" then
-    if result.freshness == "stale" and #result.rows > 0 then
+    if result.freshness == "stale" and (#result.rows > 0 or result.summary_cells) then
       append_line(lines, "Showing stale results", "DiagnosticWarn")
       append_rows(lines, result, max_rows)
     elseif #(result.diagnostics or {}) == 0 then
