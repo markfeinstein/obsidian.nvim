@@ -1,5 +1,9 @@
 return function(data)
   local bases = require "obsidian.bases"
+  if data.args == "--pick" then
+    require("obsidian.bases.picker").open()
+    return
+  end
   if data.args == "--pending" then
     local state = require("obsidian.bases.workspace").get(0)
     local scope = state and state.scope or require("obsidian.bases.scope").capture(vim.api.nvim_buf_get_name(0))

@@ -303,7 +303,7 @@ M.register("bases", {
   nargs = "?",
   complete = function(arg)
     local values = require("obsidian.bases").complete(arg)
-    for _, flag in ipairs { "--pending", "--raw" } do
+    for _, flag in ipairs { "--pick", "--pending", "--raw" } do
       if vim.startswith(flag, arg) then
         table.insert(values, 1, flag)
       end
