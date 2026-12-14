@@ -116,6 +116,83 @@ T["reuses vault context without changing row-local formulas or file properties"]
   eq(4, result.matches[1].formulas.score)
 end
 
+T["keeps successful formulas when another view needs a narrower filter"] = function()
+  local params = {
+    rows = {
+      { note = { author = "[[Writer]]" }, file = { path = "Book.md" } },
+      { file = { path = "Writer.md" } },
+    },
+    formulas = {
+      target = "author.asFile()",
+      byline = "formula.target.name",
+      path = "file.path",
+    },
+    view_properties = { "file.path" },
+  }
+  local result, err = evaluate(params)
+  eq(nil, err)
+  eq("current", result.state)
+  eq({}, result.diagnostics)
+  eq({ target = "Writer.md", byline = "Writer", path = "Book.md" }, result.matches[1].formulas)
+  eq({ path = "Writer.md" }, result.matches[2].formulas)
+
+  params.view_properties = { "formula.byline" }
+  result, err = evaluate(params)
+  eq(nil, err)
+  eq("unsupported", result.state)
+  eq({}, result.matches)
+  eq(1, #result.diagnostics)
+  eq(true, result.diagnostics[1].message:find("Writer.md", 1, true) ~= nil)
+
+  params.view_filter = "author != null"
+  result, err = evaluate(params)
+  eq(nil, err)
+  eq("current", result.state)
+  eq(1, #result.matches)
+  eq("Writer", result.matches[1].formulas.byline)
+end
+
+T["fails on reached formula dependencies but not short-circuited ones"] = function()
+  for _, broken in ipairs { "!nonexistentFunction()", "priority ==", "formula.indirect" } do
+    local params = {
+      rows = rows,
+      formulas = {
+        broken = broken,
+        indirect = "!formula.broken",
+        safe = "if(true, priority, formula.indirect)",
+      },
+      view_properties = { "formula.safe" },
+      global_filter = { ["or"] = { "true", "formula.indirect" } },
+      view_filter = "priority > 0 || formula.broken",
+    }
+    local result, err = evaluate(params)
+    eq(nil, err)
+    eq("current", result.state)
+    eq({}, result.diagnostics)
+    eq({ safe = 2 }, result.matches[1].formulas)
+    eq({ safe = 1 }, result.matches[2].formulas)
+
+    for _, required in ipairs {
+      { view_properties = { "formula.broken" } },
+      { view_properties = { "formula.indirect" } },
+      { view_properties = {}, global_filter = "formula.indirect || true" },
+      { view_filter = { ["not"] = { "formula.indirect" } } },
+    } do
+      result, err = evaluate(vim.tbl_extend("force", params, required))
+      eq(nil, err)
+      eq("unsupported", result.state)
+      eq({}, result.matches)
+      eq(true, #result.diagnostics > 0)
+    end
+
+    params.view_properties = nil
+    result, err = evaluate(params)
+    eq(nil, err)
+    eq("unsupported", result.state)
+    eq({}, result.matches)
+  end
+end
+
 T["uses declared property types during evaluation"] = function()
   local result, err = evaluate {
     global_filter = 'due < date("2026-02-01")',

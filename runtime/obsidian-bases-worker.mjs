@@ -4,6 +4,7 @@ import {
   compileExpression,
   compileFormulaSet,
   createFileContext,
+  errorValue,
   Evaluator,
   fileValue,
   fromJs,
@@ -38,6 +39,11 @@ class CheckedEvaluator extends Evaluator {
     if (name === "file") return fileValue(this.context.file);
     if (name === "this") return fileValue(this.context.thisFile ?? this.context.file);
     return super.resolveIdentifier(name, scope);
+  }
+
+  evalFormula(name) {
+    const error = this.context.formulaErrors?.get(name);
+    return error ? errorValue(error) : super.evalFormula(name);
   }
 
   eval(ast, scope) {
@@ -91,12 +97,48 @@ function compileFilterPredicate(filter, path, diagnostics) {
   return operator === "not" ? (context) => !all(context) : all;
 }
 
+function compileFormulas(sources, viewProperties) {
+  if (!Array.isArray(viewProperties)) return compileFormulaSet(sources);
+
+  // The package reports syntax and cycle diagnostics for the whole set. In a
+  // view, let evalFormula follow dependencies (including cycles) only when a
+  // filter or formula actually reads them, never through a skipped branch.
+  const required = new Set(viewProperties);
+  const formulas = Object.create(null);
+  const errors = new Map();
+  const diagnostics = [];
+  for (const [name, source] of Object.entries(sources)) {
+    const compiled = typeof source === "string" ? compileExpression(source) : null;
+    if (compiled?.valid) {
+      formulas[name] = compiled.ast;
+      continue;
+    }
+    const diagnostic = compiled?.diagnostics[0];
+    const message = `${name}: ${diagnostic?.message ?? "expected a formula expression"}`;
+    errors.set(name, message);
+    if (required.has(`formula.${name}`)) {
+      diagnostics.push({ ...diagnostic, message });
+    }
+  }
+  return { formulas, evaluationOrder: Object.keys(formulas), errors, required, diagnostics };
+}
+
 function evaluateFormulas(formulaSet, context) {
-  const evaluator = new CheckedEvaluator(context);
-  return Object.fromEntries(formulaSet.evaluationOrder.map((name) => [
-    name,
-    evaluator.checked(formulaSet.formulas[name]),
-  ]));
+  const values = Object.create(null);
+  let evaluator = new CheckedEvaluator(context);
+  for (const name of formulaSet.evaluationOrder) {
+    const value = evaluator.evalFormula(name);
+    if (evaluator.failure === undefined) {
+      values[name] = value;
+    } else if (!formulaSet.required || formulaSet.required.has(`formula.${name}`)) {
+      throw new Error(evaluator.failure);
+    } else {
+      // Keep successful unlisted values for model consumers, but don't reuse
+      // a failed evaluation's cache: it may contain a coerced nested Error.
+      evaluator = new CheckedEvaluator(context);
+    }
+  }
+  return values;
 }
 
 // Preserve source values for editing and display, but compare dates by their
@@ -228,8 +270,7 @@ function evaluate(params) {
     };
   }
 
-  const formulas = params.formulas ?? {};
-  const formulaSet = compileFormulaSet(formulas);
+  const formulaSet = compileFormulas(params.formulas ?? {}, params.view_properties);
   diagnostics.push(...formulaSet.diagnostics.map(serializeDiagnostic));
   if (formulaSet.diagnostics.length > 0) {
     return {
@@ -289,6 +330,7 @@ function evaluate(params) {
       linkResolutions,
       thisFile,
       formulas: formulaSet.formulas,
+      formulaErrors: formulaSet.errors,
       propertyTypes,
     };
     try {
