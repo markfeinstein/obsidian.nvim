@@ -79,6 +79,10 @@ local function expression(rule)
   if op == "is empty" or op == "is filled" then
     return (op == "is filled" and "!" or "") .. ref .. ".isEmpty()"
   end
+  -- Temporary rules see epoch milliseconds, not the evaluator's Date.
+  if require("obsidian.bases.summary").is_timestamp(rule.property) then
+    ref = "number(" .. ref .. ")"
+  end
   local number = tonumber(rule.input)
   if number and (math.abs(number) == math.huge or number ~= number) then
     return nil, "expected a finite number"

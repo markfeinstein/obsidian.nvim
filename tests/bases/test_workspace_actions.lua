@@ -587,6 +587,37 @@ views:
   eq("Unrelated", vim.fn.readfile(paths["Other.md"])[1])
 end
 
+T["saved timestamp rules still compare milliseconds after switching views"] = function()
+  local paths = open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: table
+    name: Original
+    order: [file.mtime, file.ctime]
+]],
+    ["One.md"] = "# Note",
+  }
+  child.lua [[
+    ws = require("obsidian.bases.workspace").get(0)
+    ws.filter = { any = false, rules = {
+      { property = "file.mtime", operator = ">", input = "0" },
+      { property = "file.ctime", operator = "equals", input = tostring(ws.result.rows[1].file.ctime) },
+    }}
+    vim.ui.input = function(_, cb) cb("Saved") end
+  ]]
+  child.type_keys "r"
+  ready()
+  eq(1, child.lua_get "ws.result.matched_count")
+  child.type_keys "S"
+  h.child_wait_for_buf_name(child, paths["Tasks.base"])
+  child.cmd "close"
+  child.lua [[vim.ui.select = function(items, _, cb) cb(items[2]) end]]
+  child.type_keys "v"
+  ready()
+  eq("Saved", child.lua_get "ws.result.view_name")
+  eq(1, child.lua_get "ws.result.matched_count")
+end
+
 T["saves a flow view in place without losing comments or swallowing literal input"] = function()
   local paths = open {
     ["Tasks.base"] = "views: [{name: Original, type: table, order: [file.name]}] # keep ]",
