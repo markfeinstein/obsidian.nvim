@@ -169,7 +169,7 @@ return item and item.result and item.result.status == "ready"
   eq(false, second_text:find("A/Daily.md", 1, true) ~= nil)
 end
 
-local function open_queue(note)
+local function open_queue(note, extra)
   use_real_worker()
   local files = h.child_mock_vault_contents(child, {
     ["Queue.base"] = [[filters: 'status != null'
@@ -180,7 +180,7 @@ views:
     groupBy:
       property: status
       direction: ASC
-]],
+]] .. (extra or ""),
     ["Dashboard.md"] = note,
     ["A.md"] = "---\nstatus: new\n---",
     ["A much longer name.md"] = "---\nstatus: waiting\n---",
@@ -307,18 +307,14 @@ end
 
 T["renders one aligned non-navigable table summary below bounded grouped results"] = function()
   child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
-  open_queue "![[Queue.base]]"
-  child.lua [[
-item = inline.at_cursor()
-item.query.callback(vim.tbl_extend("force", item.result, { summary_cells = { "Entire queue", "Filled: 2" } }))
-]]
+  open_queue("![[Queue.base]]", "    summaries: {file.name: Unique, status: Filled}")
   eq(1, child.lua_get "vim.tbl_count(panel.line_rows)")
-  eq(true, child.lua_get [[panel.text[panel.height]:find("Entire queue │ Filled: 2", 1, true) == 1]])
+  eq(true, child.lua_get [[panel.text[panel.height]:find("Unique: 2 │ Filled: 2", 1, true) == 1]])
   eq(true, child.lua_get [[panel.text[panel.height - 2]:find("more rows", 1, true) ~= nil]])
   eq(true, child.lua_get [[inline.definition_path(panel.buf, { line = panel.height - 1, character = 0 }) == nil]])
   child.type_keys("<CR>", "G", "zA")
   eq(2, child.lua_get "vim.tbl_count(panel.line_rows)")
-  eq(true, child.lua_get [[panel.text[panel.height]:find("^Entire queue +│ Filled: 2") == 1]])
+  eq(true, child.lua_get [[panel.text[panel.height]:find("^Unique: 2 +│ Filled: 2") == 1]])
   eq(true, child.lua_get "panel.line_rows[panel.height] == nil")
   child.type_keys "q"
 end
@@ -630,6 +626,19 @@ inline.refresh(0)
 vim.api.nvim_buf_set_lines(0, 0, -1, false, { "![[Missing.base]]" })
 inline.refresh(0)
 ]=]
+  eq(0, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(vim.NIL, child.lua_get "inline.at_cursor().result")
+end
+
+T["clears rows when the definition cannot be read rather than parsed"] = function()
+  open_queue "![[Queue.base]]"
+  child.lua [[
+local resolver = require "obsidian.bases.resolver"
+local load = resolver.load
+resolver.load = function() return nil, "invalid Base definition: could not read file" end
+inline.refresh(0)
+resolver.load = load
+]]
   eq(0, child.lua_get "vim.tbl_count(panel.line_rows)")
   eq(vim.NIL, child.lua_get "inline.at_cursor().result")
 end

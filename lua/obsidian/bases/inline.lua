@@ -653,15 +653,10 @@ local function refresh_item(state, item)
     return
   end
 
-  local definition, err = item.spec.load()
+  local definition, err, failure = item.spec.load()
   if not definition then
     dispose_item(item)
-    if
-      item.verified
-      and err
-      and vim.startswith(err, "invalid Base definition:")
-      and (item.spec.inline or vim.fn.filereadable(item.spec.path) == 1)
-    then
+    if item.verified and failure == "parse" then
       item.result = model.stale(item.verified, "invalid")
       table.insert(item.result.diagnostics, 1, err)
     else
