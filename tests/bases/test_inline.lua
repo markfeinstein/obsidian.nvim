@@ -496,6 +496,66 @@ return false
   eq({ "---", "status: done", "---" }, vim.fn.readfile(files["Two.md"]))
 end
 
+T["keeps verified rows stale only while the same linked definition is invalid"] = function()
+  local files = open_queue "![[Queue.base]]"
+  child.lua(
+    [[
+item = inline.at_cursor()
+base = vim.fn.bufadd(...)
+vim.fn.bufload(base)
+original = vim.api.nvim_buf_get_lines(base, 0, -1, false)
+vim.api.nvim_buf_set_lines(base, 0, -1, false, { "views: []" })
+inline.refresh(0)
+inline.refresh(0)
+]],
+    { files["Queue.base"] }
+  )
+  eq("invalid", child.lua_get "item.result.status")
+  eq("stale", child.lua_get "item.result.freshness")
+  eq(2, child.lua_get "vim.tbl_count(panel.line_rows)")
+  local text = rendered_text(child.api.nvim_get_current_buf())
+  eq(true, text:find("Showing stale results", 1, true) ~= nil)
+  eq(true, text:find("invalid Base definition: views", 1, true) ~= nil)
+  eq(1, child.lua_get "#item.result.diagnostics")
+  child.lua [[
+vim.api.nvim_buf_set_lines(base, 0, -1, false, original)
+inline.refresh(0)
+]]
+  h.child_wait(child, [[return item.result.status == "ready"]], { desc = "repaired definition" })
+  child.lua [=[
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "![[Missing.base]]" })
+inline.refresh(0)
+]=]
+  eq(0, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(vim.NIL, child.lua_get "inline.at_cursor().result")
+end
+
+T["retains a stale fenced Base through invalid YAML but not removal"] = function()
+  open_queue "![[Queue.base]]\n```base\nviews:\n  - type: table\n```"
+  child.lua [[
+vim.api.nvim_win_set_cursor(0, { 3, 0 })
+vim.api.nvim_buf_set_lines(0, 2, 4, false, { "views: []" })
+inline.refresh(0)
+]]
+  eq("stale", child.lua_get "inline.at_cursor().result.freshness")
+  eq(true, child.lua_get "next(state.panels[3].line_rows) ~= nil")
+  child.lua [[
+vim.api.nvim_buf_set_lines(0, 1, -1, false, {})
+inline.refresh(0)
+]]
+  eq(1, child.lua_get "vim.tbl_count(state.panels)")
+end
+
+T["does not carry verified rows to a different file reached by the same shortest-path link"] = function()
+  local files = open_queue "![[Queue.base]]"
+  h.child_mock_vault_contents(child, { ["Nested/Queue.base"] = "views: []" })
+  vim.fn.delete(files["Queue.base"])
+  child.lua [[inline.refresh(0)]]
+  eq(0, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(vim.NIL, child.lua_get "inline.at_cursor().result")
+  eq(true, child.lua_get [[inline.at_cursor().error:find("invalid Base definition", 1, true) ~= nil]])
+end
+
 T["renders missing evaluator backends as diagnostics instead of empty results"] = function()
   local files = h.child_mock_vault_contents(child, {
     ["Backend.base"] = "views:\n  - type: table\n    name: Backend",
@@ -521,10 +581,10 @@ return item and item.result and item.result.status == "backend_unavailable"
   eq(false, text:find("No results", 1, true) ~= nil)
 end
 
-T["rejects obsolete callbacks and cleans up removed embeds"] = function()
+local function open_pending(note)
   local files = h.child_mock_vault_contents(child, {
     ["Pending.base"] = "views:\n  - type: table\n    name: Pending",
-    ["Note.md"] = "![[Pending.base]]",
+    ["Note.md"] = note,
   })
   child.lua [[
 local query = require "obsidian.bases.query"
@@ -548,8 +608,54 @@ Obsidian.opts.bases.inline.enabled = true
 vim.cmd.runtime "plugin/obsidian.lua"
 ]]
   child.cmd("edit " .. vim.fn.fnameescape(files["Note.md"]))
+  child.lua [[
+inline = require "obsidian.bases.inline"
+state = inline.get(0)
+panel = state.panels[0]
+source = vim.api.nvim_get_current_win()
+function finish(item)
+  item.query.callback {
+    status = "ready", freshness = "current", view_name = "Pending", view_type = "table",
+    columns = { { label = "file.name" } }, rows = { { path = "Result.md", cells = { "Result" } } },
+  }
+end
+]]
+end
+
+T["follows the requested loading embed as neighboring results arrive first"] = function()
+  open_pending "![[Pending.base]] ![[Pending.base]]"
+  child.lua [[first = inline.at_cursor()]]
+  child.type_keys "$"
+  child.lua [[second = inline.at_cursor()]]
+  child.cmd "Obsidian bases-inline focus"
+  eq(true, child.lua_get "vim.fn.line('.') == second.first_line")
+  child.lua [[finish(first)]]
+  eq(true, child.lua_get "vim.fn.line('.') == second.first_line")
+  child.lua [[finish(second)]]
+  eq(true, child.lua_get "panel.line_rows[vim.fn.line('.')] == second.result.rows[1]")
+  child.type_keys "q"
+  eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
+end
+
+T["does not move the cursor after leaving the loading heading or the panel"] = function()
+  open_pending "![[Pending.base]]\n![[Pending.base]]"
+  child.lua [[first = inline.at_cursor()]]
+  child.type_keys("<CR>", "j")
+  eq(2, child.fn.line ".")
+  child.lua [[finish(first)]]
+  eq(2, child.fn.line ".")
+  child.type_keys("q", "j")
+  child.lua [[second = inline.at_cursor()]]
+  child.type_keys("<CR>", "q")
+  child.lua [[finish(second)]]
+  eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
+  eq({ 2, 0 }, child.api.nvim_win_get_cursor(0))
+end
+
+T["rejects obsolete callbacks and cleans up removed embeds"] = function()
+  open_pending "![[Pending.base]]"
   local note = child.api.nvim_get_current_buf()
-  h.child_wait(child, [[return #_G.bases_inline_callbacks == 1]], { desc = "pending inline callback" })
+  eq(1, child.lua_get "#_G.bases_inline_callbacks")
   child.api.nvim_buf_set_lines(note, 0, -1, false, { "embed removed" })
   child.lua [[require("obsidian.bases.inline")._refresh_now(require("obsidian.bases.inline").get(0), false)]]
   child.lua [[

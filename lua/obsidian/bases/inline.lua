@@ -1,6 +1,7 @@
 local all_files = require "obsidian.index.files"
 local base_embed = require "obsidian.bases.embed"
 local layout = require "obsidian.bases.layout"
+local model = require "obsidian.bases.model"
 local query = require "obsidian.bases.query"
 local Range = require "obsidian.range"
 local vault_scope = require "obsidian.bases.scope"
@@ -30,6 +31,7 @@ end
 ---@field query obsidian.bases.Query|nil
 ---@field query_key string|nil
 ---@field result obsidian.bases.Result|nil
+---@field verified obsidian.bases.Result?
 ---@field token integer
 
 ---@class obsidian.bases.InlinePanel
@@ -41,6 +43,7 @@ end
 ---@field mark integer?
 ---@field text string[]?
 ---@field highlights string[]?
+---@field pending_focus { win: integer, line: integer, item: obsidian.bases.InlineItem }?
 ---@field row_ids table<integer, string>
 ---@field line_rows table<integer, table>
 ---@field floats table<integer, integer> source window to floating window
@@ -248,6 +251,25 @@ local function open_panel_row(panel, line)
   return true
 end
 
+local function loading(item)
+  return not item.error and (not item.result or item.result.status == "refreshing")
+end
+
+local function check_pending_focus(panel)
+  local pending = panel.pending_focus
+  if not pending then
+    return
+  end
+  if
+    pending.win ~= vim.api.nvim_get_current_win()
+    or pending.line ~= vim.api.nvim_win_get_cursor(0)[1]
+    or panel.state.items[pending.item.key] ~= pending.item
+    or pending.item.anchor_row ~= panel.anchor_row
+  then
+    panel.pending_focus = nil
+  end
+end
+
 local function install_panel_actions(panel)
   local opts_ = { buffer = panel.buf, silent = true }
   for _, lhs in ipairs { "<CR>", "gd", "grd", "<C-]>" } do
@@ -262,6 +284,14 @@ local function install_panel_actions(panel)
     buffer = panel.buf,
     callback = function()
       vim.w.obsidian_bases_return_view = nil
+      panel.pending_focus = nil
+    end,
+  })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = global_group,
+    buffer = panel.buf,
+    callback = function()
+      check_pending_focus(panel)
     end,
   })
   vim.keymap.set("n", "q", function()
@@ -313,6 +343,7 @@ local function render_panel(panel, lines)
   for index, line in ipairs(lines) do
     text[index], highlights[index], rows[index], ids[index] = line.text, line.hl, line.row, line.id
   end
+  check_pending_focus(panel)
   local previous = panel.row_ids
   panel.line_rows, panel.row_ids = rows, ids
   panel.width = lines.width
@@ -339,6 +370,16 @@ local function render_panel(panel, lines)
   for index, hl in ipairs(highlights) do
     if hl ~= "Normal" then
       vim.api.nvim_buf_set_extmark(panel.buf, panel_namespace, index - 1, 0, { line_hl_group = hl })
+    end
+  end
+  -- Another embed on the same line may finish first and move the loading
+  -- heading. Follow only the requested embed, never enter a window here.
+  local pending = panel.pending_focus
+  if pending then
+    pending.line = pending.item.first_line
+    vim.api.nvim_win_set_cursor(pending.win, { pending.line, 0 })
+    if not loading(pending.item) then
+      panel.pending_focus = nil
     end
   end
   for float, id in pairs(selected) do
@@ -542,39 +583,36 @@ local function dispose_item(item)
   if item.query then
     item.query:dispose()
     item.query = nil
+    item.query_key = nil
   end
 end
 
 local function refresh_item(state, item)
-  item.token = item.token + 1
-  local token = item.token
-  if item.spec then
-    item.error = nil
-  else
+  if not item.spec then
     item.error = item.error or "Base definition is unavailable"
-  end
-  if item.error then
-    if item.query then
-      item.query:dispose()
-      item.query = nil
-      item.query_key = nil
-    end
-    item.result = nil
     return
   end
 
   local definition, err = item.spec.load()
   if not definition then
-    item.error = err or "invalid Base definition"
-    if item.query then
-      item.query:dispose()
-      item.query = nil
-      item.query_key = nil
+    dispose_item(item)
+    if
+      item.verified
+      and err
+      and vim.startswith(err, "invalid Base definition:")
+      and (item.spec.inline or vim.fn.filereadable(item.spec.path) == 1)
+    then
+      item.result = model.stale(item.verified, "invalid")
+      table.insert(item.result.diagnostics, 1, err)
+    else
+      item.error = err or "invalid Base definition"
+      item.result, item.verified = nil, nil
     end
-    item.result = nil
     return
   end
 
+  item.token = item.token + 1
+  local token = item.token
   local key = table.concat({ definition.identity, definition.revision, definition.view_name }, "\0")
   local context = {
     path = item.spec.context_path,
@@ -594,6 +632,9 @@ local function refresh_item(state, item)
       return
     end
     item.result = result
+    if result.status == "ready" and result.freshness == "current" then
+      item.verified = result
+    end
     if not starting then
       draw(state)
     end
@@ -649,13 +690,23 @@ local function refresh_now(state, rescan)
 
   for _, discovered in ipairs(base_embed.discover(state.buf)) do
     local item = previous[discovered.key]
-      or {
-        key = discovered.key,
-        query = nil,
-        query_key = nil,
-        result = nil,
-        token = 0,
-      }
+    -- A shortest-path link can resolve to a different definition even
+    -- though neither its source range nor its literal target changed.
+    local spec = discovered.spec
+    if
+      item
+      and item.spec
+      and (
+        not spec
+        or item.spec.path ~= spec.path
+        or item.spec.view ~= spec.view
+        or item.spec.context_path ~= spec.context_path
+        or not vim.deep_equal(item.spec.scope, spec.scope)
+      )
+    then
+      item = nil
+    end
+    item = item or { key = discovered.key, token = 0 }
     item.range = discovered.range
     item.anchor_row = discovered.anchor_row
     item.spec = discovered.spec
@@ -679,7 +730,7 @@ local function refresh_now(state, rescan)
   state.scope = scope
   state.tick = vim.api.nvim_buf_get_changedtick(state.buf)
   for key, item in pairs(previous) do
-    if not next_items[key] then
+    if next_items[key] ~= item then
       dispose_item(item)
     end
   end
@@ -989,6 +1040,9 @@ function M.focus()
   vim.api.nvim_set_current_win(float)
   vim.w.obsidian_bases_return_view = view
   vim.api.nvim_win_set_cursor(float, { item.first_line, 0 })
+  if loading(item) then
+    panel.pending_focus = { win = float, line = item.first_line, item = item }
+  end
   return true
 end
 
