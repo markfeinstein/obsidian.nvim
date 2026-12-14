@@ -351,8 +351,9 @@ local function render(state, result)
         state.gallery_cards[#state.gallery_cards + 1] = card
       end
     elseif result.view_type == "list" then
-      vim.list_extend(lines, layout.list_lines(rows))
-      for index, row in ipairs(rows) do
+      local entries, owners = layout.list_lines(rows, result.view)
+      vim.list_extend(lines, entries)
+      for index, row in ipairs(owners) do
         local line = start + index
         state.line_paths[line] = row.path
         state.line_rows[line] = row

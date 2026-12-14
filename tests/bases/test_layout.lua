@@ -46,4 +46,14 @@ T["board and gallery geometry retain row identity without mutating results"] = f
   eq(original, rows)
 end
 
+T["renders markers and nested properties while retaining one owner per physical line"] = function()
+  local a = { cells = { "Alice", "", "Open", "Today" } }
+  local b = { cells = { "" }, file = { path = "B.md" } }
+  local lines, owners = layout.list_lines({ a, b }, { markers = "number", indentProperties = true })
+  eq({ "1. Alice", "   Open", "   Today", "2. B.md" }, lines)
+  eq({ a, a, a, b }, owners)
+  eq({ "Alice | Open | Today" }, layout.list_lines({ a }, { markers = "none", separator = " | " }))
+  eq({ "• Alice, Open, Today" }, layout.list_lines { a })
+end
+
 return T

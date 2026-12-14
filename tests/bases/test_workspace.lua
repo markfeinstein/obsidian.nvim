@@ -780,6 +780,7 @@ views:
   - type: list
     name: By status
     order: [file.name, status]
+    separator: ' · '
     groupBy:
       property: status
       direction: ASC

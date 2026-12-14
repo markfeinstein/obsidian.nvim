@@ -611,4 +611,22 @@ T["saves a flow view in place without losing comments or swallowing literal inpu
   eq(0, child.lua_get [[require("obsidian.bases.workspace").get(0).result.matched_count]])
 end
 
+T["opens the owning note from an indented list property"] = function()
+  local paths = open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: list
+    markers: number
+    indentProperties: true
+    order: [file.name, status]
+]],
+    ["One.md"] = "---\nstatus: open\n---",
+  }
+  eq("1. One", child.fn.getline ".")
+  child.type_keys "j"
+  eq("   open", child.fn.getline ".")
+  child.type_keys "<CR>"
+  h.child_wait_for_buf_name(child, paths["One.md"])
+end
+
 return T

@@ -101,18 +101,38 @@ local function table_lines(rows, columns, widths)
   return lines, spans
 end
 
-local function list_lines(rows)
-  local lines = {}
-  for _, row in ipairs(rows) do
+-- Keep a source row per physical line. An indented property is a navigation
+-- target, but it never consumes an additional result from the inline row cap.
+local function list_lines(rows, view)
+  view = view or {}
+  local indent = view.indentProperties
+  if indent == nil then
+    indent = view.nestedProperties
+  end
+  local separator = type(view.separator) == "string" and view.separator or ", "
+  local lines, owners = {}, {}
+  for i, row in ipairs(rows) do
+    local marker = view.markers == "number" and (i .. ". ") or view.markers == "none" and "" or "• "
     local values = {}
     for _, cell in ipairs(row.cells or {}) do
       if cell ~= "" then
         values[#values + 1] = cell
       end
     end
-    lines[#lines + 1] = "• " .. (#values > 0 and table.concat(values, " · ") or row.file.path)
+    if not values[1] then
+      values[1] = row.file.path
+    end
+    lines[#lines + 1] = marker .. (indent and values[1] or table.concat(values, separator))
+    owners[#lines] = row
+    if indent then
+      local padding = string.rep(" ", math.max(2, vim.fn.strdisplaywidth(marker)))
+      for j = 2, #values do
+        lines[#lines + 1] = padding .. values[j]
+        owners[#lines] = row
+      end
+    end
   end
-  return lines
+  return lines, owners
 end
 
 local function board_lines(groups)

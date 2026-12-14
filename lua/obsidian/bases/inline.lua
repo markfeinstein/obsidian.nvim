@@ -170,8 +170,12 @@ local function append_rows(lines, result, max_rows)
       append_line(lines, ("%s (%d)"):format(batch.group.label, #batch.group.rows), "Special")
     end
     if use_list then
-      for index, line in ipairs(layout.list_lines(batch.rows)) do
-        append_line(lines, line, "Normal", batch.rows[index])
+      local entries, owners = layout.list_lines(batch.rows, result.view)
+      local offset = 0
+      for index, line in ipairs(entries) do
+        append_line(lines, line, "Normal", owners[index])
+        offset = owners[index] == owners[index - 1] and offset + 1 or 0
+        lines[#lines].offset = offset
       end
     elseif #batch.rows > 0 then
       append_table(lines, batch.rows, result.columns, widths)
@@ -645,7 +649,7 @@ draw = function(state)
         line_items[#lines] = item
         if line.row then
           -- Two embeds on one source line can both contain the same file.
-          line.id = item.key .. "\0" .. line.row.path
+          line.id = item.key .. "\0" .. line.row.path .. "\0" .. (line.offset or 0)
           if item.first_line == heading then
             item.first_line = #lines
           end
