@@ -25,11 +25,14 @@ npm ci --ignore-scripts
 
 Run the command from the directory containing this repository's `package-lock.json`. The dependency is required only for local Bases evaluation; without it, the workspace remains open in `backend_unavailable` state and does not invoke the Obsidian desktop app.
 
-Then use:
+Run `:checkhealth obsidian` to check the optional Node executable, worker path, and installed evaluator version. When automatic inline and standalone rendering are both off, setup defers loading the Bases renderer until needed.
+
+Use command-line completion to find eligible files in the vault. Type `#` after a filename to complete a named view. For example:
 
 ```vim
 :Obsidian bases Projects.base
 :Obsidian bases Projects.base#Active
+:Obsidian bases Projects.base#In\ progress
 ```
 
 With the cursor on `![[Projects.base]]`, `![[Projects.base#Active]]`, or inside a fenced `base` block, `:Obsidian bases` opens that definition. Base embeds do not add a separate action hint to the note.
@@ -39,6 +42,7 @@ Automatic inline results and standalone `.base` rendering are opt-in:
 ```lua
 require("obsidian").setup {
   bases = {
+    date_format = "%Y-%m-%d %H:%M",
     inline = {
       enabled = true,
       debounce_ms = 120,
@@ -55,11 +59,13 @@ require("obsidian").setup {
 
 When inline rendering is enabled, every eligible linked or fenced Base in an opened vault note evaluates automatically with the containing note pinned as `this.file`. Each result appears in a focusable scratch-buffer panel anchored below its definition. Blank virtual lines reserve screen space for the panel, so the Markdown buffer text, modified state, and on-disk bytes remain unchanged. Table and list views render natively. Other presentation types use an explicit bounded table fallback inline while remaining available in the full workspace.
 
-With the default Obsidian mappings, press `<CR>` on the embed or anywhere inside a fenced Base to focus its first result. If you use custom mappings, run `:Obsidian bases-inline focus`. You can also click a row or reach a visible panel with `<C-w>w`. Panels stay inside the note window as you scroll. Refreshes keep the previous rows visible until new results arrive.
+With the default Obsidian mappings, press `<CR>` on the embed or anywhere inside a fenced Base to focus its first result. If you use custom mappings, run `:Obsidian bases-inline focus`. You can also click a row or reach a visible panel with `<C-w>w`. Panels stay inside the note window as you scroll. If you focus a loading embed, the cursor follows its first result unless you move away. Refreshes keep previous rows visible until new results arrive.
 
 Use `j`/`k` to move and `V` to select real buffer lines. On a result row, `<CR>`, `gd`, `grd`, `<C-]>`, and `vim.lsp.buf.definition()` open the represented note or file in the containing note window. Press `q` to return to the note without opening a row.
 
-Use `:Obsidian bases-inline toggle`, `:Obsidian bases-inline refresh`, `:Obsidian bases-inline enable`, or `:Obsidian bases-inline disable` to control the current note. Manual refresh invalidates only the originating vault index before reevaluation. Inline output is bounded by `max_rows`, `max_width`, and `max_diagnostics`.
+Use `:Obsidian bases-inline toggle`, `:Obsidian bases-inline refresh`, `:Obsidian bases-inline enable`, or `:Obsidian bases-inline disable` to control the current note. Manual refresh invalidates only the originating vault index before reevaluation. The defaults bound inline output by `max_rows`, `max_width`, and `max_diagnostics`.
+
+Inside a panel, `za` collapses one embed to its heading or restores its previous display. `zA` switches between all returned rows and the configured row bound, opening a collapsed embed. From the source embed, use `:Obsidian bases-inline collapse`, `expand`, or `reset` for heading-only, all rows, or bounded rows. Expansion still respects the saved query limit, width, and diagnostic bounds.
 
 When standalone auto-open is enabled, opening an eligible `.base` file inside a configured vault replaces the current window with its rendered workspace. Use `:Obsidian bases --raw` to return to the source definition. That buffer remains in raw-edit mode for subsequent reads, avoiding automatic-render recursion; `:Obsidian bases` still renders it explicitly.
 
@@ -69,18 +75,55 @@ Table and list workspaces start on the first result and keep each row on one scr
 
 Workspace actions:
 
-- `<CR>` opens the note or file on a result row or toggles the current group heading.
+- `<CR>` or a double-click opens a row or toggles a group heading. On a table cell containing a wiki or Markdown link, it opens the linked vault file instead. Lists with multiple links offer a picker. Missing, ambiguous, external, and out-of-vault targets are not followed. Use LSP definition to open the row itself.
+- `v` picks a view in the same definition, keeping the original containing note pinned. Switching views clears temporary sorting, filtering and collapsed groups.
+- `s` sorts by a displayed property, ascending or descending. Choose **Saved order** to restore the definition's sort.
+- `/` filters by case-insensitive literal text in paths or displayed values. Submit an empty prompt to clear it. Temporary controls apply before the saved limit, persist across refreshes, and never rewrite the Base. Clear them before comparing with the CLI.
+- `n` starts an unsaved note from a supported view. Enter a new vault-relative path in an existing folder, for example `Tasks/Write proposal`. See [Creating notes and moving cards](#creating-notes-and-moving-cards).
 - `e` edits or adds the top-level note property under a table cell. Scalar, link/date-shaped string, and scalar-list cells use type-aware prompts. Only parsed `md`, `markdown`, and `qmd` note rows inside the originating vault are editable; attachments, `.base` definitions, and other files remain read-only. List-layout rows remain navigation-only.
 - `t` changes the note property under the selected table cell in an unsaved, conflict-checked `.obsidian/types.json` buffer.
 - `]g` and `[g` move to the next or previous group or Kanban column.
 - `za` collapses or expands the current vertical group.
 - In Kanban and cards views, `h`/`l` move horizontally and `j`/`k` move vertically between cards.
+- On a Kanban card, `m` moves it to another writable column by changing the grouped property in the unsaved note buffer.
 - In cards views with an image property, `i` probes terminal image support and toggles one explicit local PNG preview.
 - `I` explicitly enables or disables viewport-aware thumbnails for visible cards.
 - `C` asks for confirmation, then compares the current saved Base view with `obsidian base:query` without replacing local results.
 - `r` rescans the originating vault and refreshes the query while preserving collapse state and clearing prior comparison diagnostics. This recovers disk changes even when file-watch events were missed; automatic refreshes remain incremental.
 - `q` closes the workspace buffer.
 - `?` displays the available actions.
+
+## Creating notes and moving cards
+
+Place the cursor on a grouped row, card, group heading or empty Kanban column before pressing `n` to seed its editable group value. The new note also uses simple scalar equalities such as `kind == "task"` or `note.done == false` in global and view filters, including structured `and` branches. It does not infer defaults from `or`, `not`, functions, formulas or complex expressions, so the note may need further edits to match the view. No unrelated properties are copied. Conflicting defaults, unsafe values, existing files and existing buffers are refused.
+
+A Kanban move uses the destination's typed scalar, not its displayed label. The picker includes empty columns declared by `groupOrder`, but not null targets, reserved properties (`id`, `aliases`, `tags`), computed groups or incompatible types. Moves use the same source and type revision checks as table edits.
+
+**Nothing is saved automatically.** Review the modified buffer and write it explicitly. Neither action changes column order or edits the Base.
+
+## Dates and summaries
+
+`bases.date_format` accepts strftime or Moment-style formats, for example `"%Y-%m-%d"` or `"MMM D, YYYY"`. File timestamps display in local time by default; filters and sorting still use the original instants.
+
+A table's `summaries` maps displayed properties to built-ins. For example:
+
+```yaml
+views:
+  - type: table
+    name: Effort
+    order: [file.name, hours, done, file.mtime]
+    summaries:
+      file.name: Filled
+      hours: Sum
+      done: Checked
+      file.mtime: Latest
+```
+
+- Counts: `Filled`, `Empty`, `Unique`, `Checked` and `Unchecked`.
+- Numbers: `Sum`, `Average`, `Min`, `Max`, `Median`, `Range` and `Stddev` (population).
+- Dates: `Earliest`, `Latest` and `Range` (seconds).
+
+One footer summarizes typed results after filtering, sorting and limiting. It excludes groups hidden by `groupOrder` but includes collapsed rows and rows beyond the inline display bound. It is not a note and cannot be opened or edited. Custom summary expressions are not supported.
 
 ## Architecture and reuse points
 
@@ -93,6 +136,8 @@ The implementation is modular under `lua/obsidian/bases/`:
 - `properties/types_edit.lua` locates exact JSON member ranges and applies expected-type and revision-checked type changes without regenerating unknown metadata or writing the file.
 - `cache/note.lua` exposes its existing row builder for in-memory source lines and an opt-in complete-property mode, so the all-files index does not introduce a competing frontmatter/tag/link parser or alter the compact persistent-cache schema.
 - `worker.lua` owns one persistent, process-wide JSONL Node worker with cancellable requests, ten-second deadlines, and restart-on-timeout recovery. Individual query refreshes are versioned separately from worker lifetime.
+- `evaluation.lua` shares equivalent in-flight requests with independent cancellation. Only the note and file context for each row cross the worker boundary.
+- `controls.lua`, `links.lua`, `create.lua` and `summary.lua` implement temporary view controls, link navigation, new-note defaults and table footers.
 - `query.lua` produces the shared typed result model used by the workspace, including scalar groups and manual group order, and rejects late refresh results.
 - `edit.lua` applies expected-value and revision-checked patches to exact YAML scalar ranges, edits scalar lists in flow or block form, and inserts missing scalars without regenerating frontmatter.
 - `layout.lua` builds table, list, Kanban, and cards text and geometry without owning buffers, queries, or image resources. It preserves source rows for navigation and editing.
@@ -113,16 +158,16 @@ The local backend currently supports:
 
 - Valid Bases YAML with global and view-level filters.
 - Expression and structured `and`/`or`/`not` filters supported by `obsidian-bases-expression`.
-- Formula evaluation supplied by that evaluator.
+- Formula evaluation supplied by that evaluator. Interactive views request only their columns, sort keys, grouping, image and summary properties. Filters and formulas resolve further dependencies as needed. An unrelated formula that fails in another view does not invalidate this one.
 - `order` property columns.
 - Basic `sort` entries with `property` and `ASC`/`DESC` direction. Declared date/datetime properties and date-valued formulas sort chronologically, including timestamps with different UTC offsets; original note values remain intact for display and editing.
-- `limit`.
+- `limit`. When sorting mixed values, ascending groups booleans, numbers, strings, then collections, followed by null or missing values. Descending reverses the value order. Paths break ties.
 - Every non-internal, non-ignored vault file as a candidate, including attachments, `.base` definitions, and arbitrary extensions.
 - Decoded Markdown frontmatter values in the process-local index, including nested lists and objects. Empty mappings retain `{}` identity and empty sequences retain `[]` identity through evaluator JSON. Nested objects and lists remain read-only.
 - Basic `file.*` metadata for every indexed file, plus tags, links, embeds, and dependency-gated `file.backlinks` for Markdown-like notes. Link metadata includes unresolved internal targets but excludes external URLs. `file.tags` includes body and frontmatter tags; the note property `tags` is frontmatter-only.
 - `file.ctime` uses filesystem birth time when available, so edits and permission changes do not change a file's creation date. On filesystems that do not expose birth time (missing or zero timestamp), it falls back to metadata-change time.
 - Linked embeds and fenced `base` blocks.
-- Pinned `this.file` context for embedded Bases.
+- Pinned `this` and `this.file` context for embedded Bases, including `author == this` and `authors.contains(this)`.
 - Minimal editing and insertion of top-level scalar note properties. Missing values infer booleans, numbers, and null from explicit YAML-like literals; other input is stored as a string.
 - Type-aware editing for scalar lists using YAML flow-list input such as `[one, "two words"]`.
 - Declared property types from `.obsidian/types.json`, including text, list (`multitext`), number, checkbox, date, datetime, aliases, and tags.
@@ -131,7 +176,7 @@ The local backend currently supports:
 - Link editing for wiki/Markdown-link-shaped text values; a bare target is wrapped as a wikilink.
 - ISO date/datetime validation driven by declared types, with conservative value-shape fallback when metadata is missing. Datetimes accept `YYYY-MM-DDTHH:mm` (or a space separator), optional `:ss` and fractional seconds, and optional `Z` or signed `HH:mm`/`HHmm` offsets. Edits preserve the supplied timezone and precision.
 - Declared date/datetime types convert present values to evaluator dates; missing and null dates remain null. Other declarations select the editor but do not implicitly convert query values: numbers, booleans, text, lists, and objects retain their underlying YAML types even when metadata disagrees. For example, `amount: "10"` with a number declaration remains a string, so `amount + 2` yields `"102"`; use `number(amount) + 2` for numeric arithmetic or explicitly edit the value to a number. A scalar with a list declaration remains scalar; use `list(value)` when an expression needs a list. This policy applies consistently to note properties, `file.properties`, foreign-file properties, and pinned `this.file.properties`. Wikilink recognition is independent of these non-date declarations.
-- Native table, list, read-only `kanban`, and read-only `cards` rendering.
+- Native table, list, `kanban` and `cards` rendering.
 - Scalar `groupBy.property` with `ASC`/`DESC` ordering.
 - Manual `groupOrder`, including null and declared empty groups; unlisted groups are hidden as specified by Bases semantics.
 - Refresh-persistent collapse state and native group navigation.
@@ -141,11 +186,11 @@ The local backend currently supports:
 - Explicit viewport thumbnails with four reserved image rows per card, a maximum of twelve visible images, scroll/resize repositioning, offscreen cleanup, and generation-based stale-work rejection.
 - Optional comparison against the official Obsidian CLI for saved Base files, reporting matching, local-only, and Obsidian-only paths while retaining the local result.
 
-Unknown view types and configuration are preserved. Supported `table`, `list`, and `kanban` types use native renderers; other evaluated views fall back to a read-only table without rewriting the saved type. Grouping is applied after the current local sort and limit. List/object group values, invalid directions, and malformed grouping configuration disable grouping with an explicit diagnostic rather than silently flattening or broadening results. Kanban without a supported scalar `groupBy` falls back to the table renderer with an explicit diagnostic.
+Unknown view types and configuration are preserved. Supported `table`, `list`, `cards`, and `kanban` types use native renderers; other evaluated views fall back to a read-only table without rewriting the saved type. Grouping is applied after the current local sort and limit. List/object group values, invalid directions, and malformed grouping configuration disable grouping with an explicit diagnostic rather than silently flattening or broadening results. Kanban without a supported scalar `groupBy` falls back to the table renderer with an explicit diagnostic.
 
-Kanban is currently read-only: it does not drag cards, change the grouped property, create notes, render cover images, or rewrite column order. Empty manual groups still render as empty columns. Long boards use ordinary horizontal scrolling rather than a WebView-style canvas.
+Kanban supports keyboard moves, not drag-and-drop, cover images or rewriting column order. Empty manual groups still render as empty columns. Long boards use ordinary horizontal scrolling rather than a WebView-style canvas.
 
-Cards are also read-only and use fixed 24-cell card sizing; Obsidian's pixel-based `cardSize`, image-fit, and aspect-ratio settings are preserved but not translated into terminal cell geometry. The active workspace window determines how many cards fit per row, with a one-card minimum. Resize events debounce reflow, preserve the selected card by path, update vertical navigation stride, and rebuild thumbnail geometry. If the same workspace buffer is visible in multiple windows, the active window drives the shared buffer layout.
+Gallery cards are read-only and use fixed 24-cell card sizing; Obsidian's pixel-based `cardSize`, image-fit, and aspect-ratio settings are preserved but not translated into terminal cell geometry. The active workspace window determines how many cards fit per row, with a one-card minimum. Resize events debounce reflow, preserve the selected card by path, update vertical navigation stride, and rebuild thumbnail geometry. If the same workspace buffer is visible in multiple windows, the active window drives the shared buffer layout.
 
 Images are never probed or displayed automatically. Pressing `i` probes and toggles one card preview. Pressing `I` probes once and rerenders cards with four reserved thumbnail rows; only cards intersecting the visible vertical and horizontal viewport are considered, at most twelve local PNGs are loaded, and offscreen image IDs and bytes are removed. Scroll and resize events update screen placements. Every update increments a generation so scheduled work from an older viewport cannot overwrite the current layout.
 
@@ -179,7 +224,8 @@ The workspace explicitly displays backend, freshness, status, completeness, and 
 - Invalid YAML leaves it open in `invalid` state.
 - Unsupported or failed evaluation is `unsupported`, not an empty result. The pinned evaluator is guarded at each evaluated expression node so boolean operators, conditionals, and list predicates cannot hide runtime errors; short-circuited branches are not evaluated.
 - A valid zero-row query remains a current result and is distinct from unsupported evaluation.
-- When a refresh fails after a verified result, the previous result remains visible as stale.
+- A temporary parse error in the same definition keeps the last verified result visible as stale. Stale rows cannot be edited. Removing or retargeting an embed clears the old rows. A matching file event retries a missing linked Base.
+- Hidden workspaces and panels defer refreshes until visible again. Queries share prepared rows while the vault index, unsaved buffers and backlink requirements match. Completed answers are not cached: time-dependent expressions can change.
 - Late asynchronous results cannot replace a newer refresh. Obsolete evaluator requests are cancelled, every request has a finite deadline, and a timed-out worker is terminated before the next request starts a replacement.
 - Obsidian desktop and CLI are never invoked automatically; only the confirmed `C` action can call the official CLI.
 - Property edits and insertions fail closed on changedticks, disk stat changes, expected-value or type-revision mismatches, invalid frontmatter, unsupported or nested values, unsafe keys, read-only buffers, non-note targets, and paths outside the originating real vault.
@@ -197,7 +243,8 @@ Focused mini.test coverage in a prepared development checkout includes:
 - Arbitrary file extensions, attachment/file metadata filtering, ignored/internal and outside-real-vault path exclusion, incremental create/change/delete/rename events, complete property values, empty mapping/list identity, dependency-gated and deduplicated backlinks across supported note extensions, CRLF parsing, modified-buffer overlays, and Markdown source preservation.
 - Minimal scalar source-range patches and insertions, flow/block scalar-list updates, note-only and originating-vault enforcement, declared-type revision checks, metadata invalidation, evaluator type propagation, frontmatter creation, stale-prompt rejection, expected-value checks, and no automatic disk writes.
 - Exact JSON declared-type replacement/insertion, unknown-member preservation, missing-file buffers, expected-type conflicts, stale metadata revisions, workspace type selection, and unchanged on-disk metadata.
-- Late-result rejection.
+- Late-result rejection, independent cancellation, hidden-view recovery, early focus, per-embed collapse and expansion, stale rows and missing-target recovery.
+- Named-view completion and switching, temporary sort and filter, timestamps, table summaries, property links, guarded Kanban moves and unsaved note creation.
 - Scalar grouping, list rendering, Kanban navigation, width-aware cards grids, selected-card preservation across reflow, dynamic navigation stride, image resolution, capability probing, explicit PNG previews, viewport bounds, twelve-image limits, resize/reposition updates, stale-generation rejection, cleanup, and text fallback states.
 - Official CLI command construction, JSON path extraction, match/difference summaries, explicit confirmation, saved-revision and overlay comparability checks, stale comparison cleanup, and unavailable/error states.
 - Simulated stable-Neovim capability paths with `vim.ui.img` and `vim.async` absent, guarded `vim.system` setup failures, and cards text fallback.
