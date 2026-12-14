@@ -1,7 +1,10 @@
 local all_files = require "obsidian.index.files"
 local base_embed = require "obsidian.bases.embed"
+local controls = require "obsidian.bases.controls"
+local inline_actions = require "obsidian.bases.inline_actions"
 local layout = require "obsidian.bases.layout"
 local model = require "obsidian.bases.model"
+local preview = require "obsidian.bases.preview"
 local query = require "obsidian.bases.query"
 local Range = require "obsidian.range"
 local vault_scope = require "obsidian.bases.scope"
@@ -32,6 +35,11 @@ end
 ---@field error string|nil
 ---@field query obsidian.bases.Query|nil
 ---@field query_key string|nil
+---@field refreshing boolean?
+---@field sort table[]?
+---@field search string?
+---@field filter table?
+---@field column_spans { start: integer, finish: integer }[]?
 ---@field result obsidian.bases.Result|nil
 ---@field verified obsidian.bases.Result?
 ---@field token integer
@@ -39,6 +47,9 @@ end
 ---@class obsidian.bases.InlinePanel
 ---@field buf integer
 ---@field state obsidian.bases.InlineState
+---@field group integer
+---@field scope obsidian.bases.VaultScope?
+---@field preview table?
 ---@field anchor_row integer
 ---@field width integer
 ---@field height integer
@@ -112,7 +123,8 @@ local function append_line(lines, text, hl, row)
 end
 
 local function append_table(lines, rows, columns, widths)
-  local rendered = layout.table_lines(rows, columns, widths)
+  local rendered, spans = layout.table_lines(rows, columns, widths)
+  lines.column_spans = spans
   for index, line in ipairs(rendered) do
     local row = index > 2 and rows[index - 2] or nil
     local hl = index == 1 and "Title" or index == 2 and "Comment" or "Normal"
@@ -205,6 +217,10 @@ local function item_lines(item, width, options)
     ),
     result.status == "ready" and "Title" or "DiagnosticWarn"
   )
+  local temporary = controls.description(item)
+  if temporary then
+    append_line(lines, temporary, "Special")
+  end
   local diagnostic_limit = math.max(1, math.floor(tonumber(options.max_diagnostics) or 4))
   for index, diagnostic in ipairs(result.diagnostics or {}) do
     if index > diagnostic_limit then
@@ -227,6 +243,7 @@ local function item_lines(item, width, options)
   else
     append_rows(lines, result, max_rows)
   end
+  item.column_spans = lines.column_spans
   return lines
 end
 
@@ -302,7 +319,7 @@ local function check_pending_focus(panel)
   end
 end
 
-local draw
+local draw, refresh_item
 
 local function toggle_display(panel, expand)
   local line = vim.api.nvim_win_get_cursor(0)[1]
@@ -311,6 +328,7 @@ local function toggle_display(panel, expand)
     return
   end
   panel.pending_focus = nil
+  preview.close(panel)
   local selected = panel.row_ids[line]
   if expand then
     item.expanded = item.collapsed or not item.expanded
@@ -326,6 +344,16 @@ local function toggle_display(panel, expand)
 end
 
 local function install_panel_actions(panel)
+  inline_actions.install(panel, function(item, changed_note)
+    if changed_note then
+      M.refresh(panel.state.buf)
+    else
+      refresh_item(panel.state, item)
+      if not item.refreshing then
+        draw(panel.state)
+      end
+    end
+  end)
   local opts_ = { buffer = panel.buf, silent = true }
   for _, lhs in ipairs { "<CR>", "gd", "grd", "<C-]>" } do
     vim.keymap.set("n", lhs, function()
@@ -371,6 +399,7 @@ local function create_panel(state, anchor)
   local panel = {
     buf = buf,
     state = state,
+    group = global_group,
     anchor_row = anchor,
     width = 20,
     height = 1,
@@ -390,6 +419,7 @@ local function create_panel(state, anchor)
 end
 
 local function dispose_panel(panel)
+  preview.close(panel)
   close_panel_floats(panel)
   if panel.mark and vim.api.nvim_buf_is_valid(panel.state.buf) then
     vim.api.nvim_buf_del_extmark(panel.state.buf, namespace, panel.mark)
@@ -400,14 +430,14 @@ local function dispose_panel(panel)
   end
 end
 
-local function render_panel(panel, lines)
+local function render_panel(panel, lines, line_items)
   local text, highlights, rows, ids = {}, {}, {}, {}
   for index, line in ipairs(lines) do
     text[index], highlights[index], rows[index], ids[index] = line.text, line.hl, line.row, line.id
   end
   check_pending_focus(panel)
-  local previous = panel.row_ids
-  panel.line_rows, panel.row_ids = rows, ids
+  local previous, previous_items = panel.row_ids, panel.line_items
+  panel.line_rows, panel.row_ids, panel.line_items = rows, ids, line_items
   panel.width = lines.width
   if
     vim.deep_equal(panel.text, text)
@@ -419,7 +449,10 @@ local function render_panel(panel, lines)
   local selected = {}
   for _, float in pairs(panel.floats) do
     if vim.api.nvim_win_is_valid(float) then
-      selected[float] = previous[vim.api.nvim_win_get_cursor(float)[1]]
+      local line = vim.api.nvim_win_get_cursor(float)[1]
+      if previous[line] then
+        selected[float] = { id = previous[line], item = previous_items[line] }
+      end
     end
   end
   panel.text, panel.highlights = text, highlights
@@ -444,12 +477,19 @@ local function render_panel(panel, lines)
       panel.pending_focus = nil
     end
   end
-  for float, id in pairs(selected) do
-    for line, candidate in pairs(ids) do
-      if candidate == id then
-        vim.api.nvim_win_set_cursor(float, { line, vim.api.nvim_win_get_cursor(float)[2] })
-        break
+  for float, selection in pairs(selected) do
+    local item = selection.item
+    if panel.state.items[item.key] == item and item.anchor_row == panel.anchor_row then
+      -- A filter or edit can remove the selected row. Stay in this embed,
+      -- not whichever neighboring Base now occupies its old line.
+      local target = item.first_line
+      for line, candidate in pairs(ids) do
+        if candidate == selection.id then
+          target = line
+          break
+        end
       end
+      vim.api.nvim_win_set_cursor(float, { target, vim.api.nvim_win_get_cursor(float)[2] })
     end
   end
 end
@@ -616,8 +656,8 @@ draw = function(state)
       local safe_anchor = math.min(anchor, line_count - 1)
       local panel = state.panels[anchor] or create_panel(state, anchor)
       panel.anchor_row = safe_anchor
-      panel.line_items = line_items
-      render_panel(panel, lines)
+      panel.scope = state.scope
+      render_panel(panel, lines, line_items)
       local mark = panel.mark and vim.api.nvim_buf_get_extmark_by_id(state.buf, namespace, panel.mark, {})
       if not mark or mark[1] ~= safe_anchor or panel.height ~= #lines then
         panel.height = #lines
@@ -659,7 +699,11 @@ local function dispose_item(item)
   end
 end
 
-local function refresh_item(state, item)
+refresh_item = function(state, item)
+  local panel = state.panels[item.anchor_row]
+  if panel then
+    preview.close(panel)
+  end
   if not item.spec then
     item.error = item.error or "Base definition is unavailable"
     return
@@ -687,6 +731,9 @@ local function refresh_item(state, item)
     vault = item.spec.scope.vault,
     date_format = item.spec.scope.date_format,
     view_only = true,
+    sort = item.sort,
+    search = item.search,
+    filter = item.filter,
     config_dir = item.spec.scope.config_dir,
     ignore_filters = vim.deepcopy(item.spec.scope.ignore_filters),
   }
@@ -697,7 +744,8 @@ local function refresh_item(state, item)
     end
     -- Keep the last frame while evaluating. A pending refresh is not a
     -- change to the table, and every terminal status still replaces it.
-    if result.status == "refreshing" and item.result then
+    item.refreshing = result.status == "refreshing"
+    if item.refreshing and item.result then
       return
     end
     item.result = result

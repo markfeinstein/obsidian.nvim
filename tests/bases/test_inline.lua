@@ -355,6 +355,206 @@ T["Enter focuses the first result, q returns to the embed, and Enter opens the s
   eq(true, child.lua_get "source == vim.api.nvim_get_current_win()")
 end
 
+T["e edits the selected grouped table cell in the note buffer only"] = function()
+  local files = open_queue "![[Queue.base]]"
+  local base = vim.fn.readfile(files["Queue.base"])
+  child.lua [[
+item = inline.at_cursor()
+vim.ui.input = function(opts, submit)
+  default = opts.default
+  submit("done")
+end
+]]
+  child.type_keys("<CR>", "e")
+  eq(vim.NIL, child.lua_get "default")
+  child.type_keys("$", "e")
+  eq("new", child.lua_get "default")
+  h.child_wait(child, [[return item.result.groups[1].label == "done"]], { desc = "modified note overlay" })
+  eq(true, child.lua_get "vim.api.nvim_get_current_buf() == panel.buf and not vim.bo[state.buf].modified")
+  local target = child.fn.bufnr(files["A.md"])
+  eq(true, child.api.nvim_get_option_value("modified", { buf = target }))
+  eq({ "---", "status: done", "---" }, child.api.nvim_buf_get_lines(target, 0, -1, false))
+  eq({ "---", "status: new", "---" }, vim.fn.readfile(files["A.md"]))
+  eq(base, vim.fn.readfile(files["Queue.base"]))
+  eq({ "![[Queue.base]]" }, vim.fn.readfile(files["Dashboard.md"]))
+end
+
+T["a native e prompt adds a missing numeric property from a fenced table"] = function()
+  local files = open_queue [=[![[Queue.base]]
+```base
+filters: 'file.name == "A"'
+views:
+  - type: table
+    order: [score, file.name]
+```]=]
+  child.lua [[
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+item = inline.at_cursor()
+]]
+  child.cmd "Obsidian bases-inline focus"
+  child.type_keys("e", "12<CR>")
+  h.child_wait(child, [[return item.result.rows[1].note.score == 12]], { desc = "added numeric property" })
+  eq("obsidian-bases-inline", child.bo.filetype)
+  eq(false, child.lua_get "vim.bo[state.buf].modified")
+  eq({ "---", "status: new", "---" }, vim.fn.readfile(files["A.md"]))
+end
+
+T["e does not patch the embedding note even when it appears in its fenced table"] = function()
+  open_queue [=[![[Queue.base]]
+```base
+filters: 'file.path == this.file.path'
+views:
+  - type: table
+    order: [status, file.name]
+```]=]
+  child.lua [[
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+panel = state.panels[inline.at_cursor().anchor_row]
+vim.ui.input = function(_, submit) prompted = true; submit("changed") end
+]]
+  child.cmd "Obsidian bases-inline focus"
+  eq("Dashboard.md", child.lua_get "panel.line_rows[vim.fn.line('.')].file.path")
+  child.type_keys "e"
+  eq(vim.NIL, child.lua_get "prompted")
+  eq(false, child.lua_get "vim.bo[state.buf].modified")
+end
+
+T["e refuses a stale prompt after an unreported definition edit or newer target buffer edit"] = function()
+  local files = open_queue "![[Queue.base]]"
+  child.lua(
+    [[
+item = inline.at_cursor()
+base = vim.fn.bufadd(...)
+vim.fn.bufload(base)
+target = vim.fn.bufadd(vim.fs.joinpath(tostring(Obsidian.dir), "A.md"))
+vim.fn.bufload(target)
+vim.ui.input = function(_, submit) pending = submit end
+inline.refresh(0)
+]],
+    { files["Queue.base"] }
+  )
+  h.child_wait(child, [[return not inline.at_cursor().refreshing]], { desc = "loaded target" })
+  child.type_keys("<CR>", "$", "e")
+  child.lua [[
+vim.api.nvim_buf_set_lines(target, -1, -1, false, { "body" })
+pending("changed")
+pending = nil
+inline.refresh(state.buf)
+]]
+  eq("status: new", child.lua_get "vim.api.nvim_buf_get_lines(target, 1, 2, false)[1]")
+  h.child_wait(child, [[return not item.refreshing]], { desc = "newer target overlay" })
+  child.type_keys "e"
+  child.lua [[
+vim.api.nvim_buf_set_lines(base, 0, 1, false, { "filters: 'false'" })
+pending("changed")
+]]
+  eq("status: new", child.lua_get "vim.api.nvim_buf_get_lines(target, 1, 2, false)[1]")
+end
+
+T["temporary controls affect only the focused embed before the saved limit and clear from empty results"] = function()
+  local files = open_queue("![[Queue.base]] ![[Queue.base]]", "    sort: [{property: status}]\n    limit: 1")
+  local base = vim.fn.readfile(files["Queue.base"])
+  child.lua [[
+item = inline.at_cursor()
+vim.api.nvim_win_set_cursor(0, { 1, 19 })
+other = inline.at_cursor()
+vim.api.nvim_win_set_cursor(0, { 1, 0 })
+vim.ui.select = function(items, opts, submit)
+  if opts.prompt == "Sort by:" then
+    submit(items[reset and 1 or 5])
+  elseif opts.prompt == "Filter by property:" then
+    submit(items[reset and 1 or 2])
+  else
+    submit("equals")
+  end
+end
+vim.ui.input = function(_, submit) submit(input) end
+]]
+  local function check(key, name)
+    child.type_keys(key)
+    h.child_wait(child, [[return not item.refreshing]], { desc = "applied " .. key })
+    eq(name, child.lua_get [[item.result.rows[1] and item.result.rows[1].file.name or "empty"]])
+    eq(true, child.lua_get "panel.line_items[vim.fn.line('.')] == item")
+    eq("A", child.lua_get "other.result.rows[1].file.name")
+  end
+  child.type_keys "<CR>"
+  check("s", "A much longer name")
+  child.lua [[input = "nEW"]]
+  check("/", "A")
+  child.lua [[input = "waiting"]]
+  check("f", "empty")
+  eq(true, child.lua_get [[panel.text[2]:find("Temporary: sort status DESC", 1, true) == 1]])
+  child.lua [[inline.refresh(state.buf)]]
+  h.child_wait(child, [[return not item.refreshing and #item.result.rows == 0]], { desc = "saved controls" })
+  child.lua [[input = ""; reset = true]]
+  check("/", "A much longer name")
+  check("f", "A much longer name")
+  check("s", "A")
+  eq(true, child.lua_get "not item.sort and not item.search and not item.filter and not vim.bo[state.buf].modified")
+  eq(base, vim.fn.readfile(files["Queue.base"]))
+end
+
+T["keeps the previous frame readable but not editable while a refresh is in flight"] = function()
+  open_queue "![[Queue.base]]"
+  child.lua [[
+item = inline.at_cursor()
+vim.ui.input = function() prompted = true end
+item.query.callback(require("obsidian.bases.model").stale(item.result, "refreshing"))
+]]
+  child.type_keys("<CR>", "$", "e")
+  eq(2, child.lua_get "vim.tbl_count(panel.line_rows)")
+  eq(vim.NIL, child.lua_get "prompted")
+end
+
+T["ignores delayed actions after a refresh, source edit or leaving the panel"] = function()
+  local files = open_queue "![[Queue.base]]"
+  child.lua [[
+item = inline.at_cursor()
+vim.ui.input = function(_, submit) pending = submit end
+]]
+  child.type_keys("<CR>", "/")
+  child.lua [[inline.refresh(state.buf)]]
+  h.child_wait(child, [[return not item.refreshing]], { desc = "newer result" })
+  child.lua [[pending("new"); pending = nil]]
+  eq(vim.NIL, child.lua_get "item.search")
+  child.type_keys("$", "e", "q")
+  child.lua [[pending("changed"); pending = nil]]
+  child.type_keys("<CR>", "$", "e")
+  child.lua [[
+vim.api.nvim_buf_set_lines(state.buf, 0, 1, false, { "removed" })
+pending("changed")
+]]
+  eq(-1, child.fn.bufnr(files["A.md"]))
+end
+
+T["p previews unsaved note bodies without stealing focus and closes on refresh or return"] = function()
+  local files = open_queue "![[Queue.base]]"
+  child.lua(
+    [[
+local target = vim.fn.bufadd(...)
+vim.fn.bufload(target)
+vim.api.nvim_buf_set_lines(target, -1, -1, false, { "Unsaved body" })
+item = inline.at_cursor()
+inline.refresh(0)
+]],
+    { files["A.md"] }
+  )
+  h.child_wait(child, [[return not item.refreshing]], { desc = "body overlay" })
+  child.type_keys("<CR>", "p")
+  eq(true, child.lua_get "vim.api.nvim_get_current_buf() == panel.buf")
+  eq("Unsaved body", child.lua_get "vim.api.nvim_buf_get_lines(panel.preview.buf, 0, -1, false)[1]")
+  child.type_keys "G"
+  eq(files["A much longer name.md"], child.lua_get "panel.preview.path")
+  child.lua [[inline.refresh(state.buf)]]
+  eq(vim.NIL, child.lua_get "panel.preview")
+  h.child_wait(child, [[return not item.refreshing]], { desc = "preview refreshed" })
+  child.type_keys "p"
+  eq(true, child.lua_get "panel.preview ~= nil")
+  child.type_keys "q"
+  eq(vim.NIL, child.lua_get "panel.preview")
+  eq(false, child.bo.modified)
+end
+
 T["za and zA affect only the focused embed and keep its selection when rows disappear"] = function()
   child.lua [[Obsidian.opts.bases.inline.max_rows = 1]]
   open_queue "![[Queue.base]] ![[Queue.base]]"
