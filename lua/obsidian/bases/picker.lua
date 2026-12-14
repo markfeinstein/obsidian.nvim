@@ -62,6 +62,7 @@ local function show(items, vault)
         return display { message }
       end
       local context = scope.index_opts(vault)
+      context.partial_formulas = vault.partial_formulas
       context.path, context.date_format, context.view_only = spec.path, vault.date_format, true
       query = require("obsidian.bases.query").new(def, context, function(result)
         if result.status == "refreshing" then

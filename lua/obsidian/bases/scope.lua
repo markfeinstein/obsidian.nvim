@@ -7,6 +7,7 @@ local M = {}
 ---@field vault string Normalized, real vault root.
 ---@field config_dir string
 ---@field date_format string?
+---@field partial_formulas boolean?
 ---@field ignore_filters string[]
 
 local function current_options(workspace)
@@ -29,6 +30,7 @@ function M.new(vault, opts)
   local scope = {
     vault = vim.fs.normalize(real_vault),
     date_format = opts.bases and opts.bases.date_format,
+    partial_formulas = opts.bases and opts.bases.partial_formulas,
     config_dir = (opts.sync and opts.sync.config_dir) or ".obsidian",
     ignore_filters = vim.deepcopy((opts.file and opts.file.ignore_filters) or {}),
   }
@@ -74,6 +76,7 @@ function M.copy(scope)
   return {
     vault = scope.vault,
     date_format = scope.date_format,
+    partial_formulas = scope.partial_formulas,
     config_dir = scope.config_dir,
     ignore_filters = vim.deepcopy(scope.ignore_filters or {}),
   }

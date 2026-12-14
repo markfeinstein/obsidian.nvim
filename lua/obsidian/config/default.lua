@@ -75,10 +75,12 @@ return {
 
   ---@class obsidian.config.BasesOpts
   ---@field date_format? string
+  ---@field partial_formulas? boolean
   ---@field inline? obsidian.config.BasesInlineOpts
   ---@field standalone? obsidian.config.BasesStandaloneOpts
   bases = {
     date_format = "%Y-%m-%d %H:%M",
+    partial_formulas = false,
     inline = {
       enabled = false,
       debounce_ms = 120,

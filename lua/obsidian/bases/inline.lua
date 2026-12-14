@@ -734,6 +734,7 @@ refresh_item = function(state, item)
     revision = item.spec.context_path and context_revision(item.spec.context_path) or 0,
     vault = item.spec.scope.vault,
     date_format = item.spec.scope.date_format,
+    partial_formulas = item.spec.scope.partial_formulas,
     view_only = true,
     sort = item.sort,
     search = item.search,

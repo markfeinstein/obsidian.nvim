@@ -79,7 +79,9 @@ class CheckedEvaluator extends Evaluator {
 
   evalFormula(name) {
     const error = this.context.formulaErrors?.get(name);
-    return error ? errorValue(error) : super.evalFormula(name);
+    if (error) return errorValue(error);
+    if (!Object.hasOwn(this.context.formulas ?? {}, name)) return errorValue(`Unknown formula: ${name}`);
+    return super.evalFormula(name);
   }
 
   eval(ast, scope) {
@@ -164,22 +166,28 @@ function compileFormulas(sources, viewProperties, viewOnly) {
   return { formulas, evaluationOrder, errors, required, diagnostics };
 }
 
-function evaluateFormulas(formulaSet, context) {
+function evaluateFormulas(formulaSet, context, optional) {
   const values = Object.create(null);
+  let errors;
   let evaluator = new CheckedEvaluator(context);
   for (const name of formulaSet.evaluationOrder) {
     const value = evaluator.evalFormula(name);
-    if (evaluator.failure === undefined) {
+    const failure = evaluator.failure ?? (value.type === "Error" ? value.value.message : undefined);
+    if (failure === undefined) {
       values[name] = value;
-    } else if (!formulaSet.required || formulaSet.required.has(`formula.${name}`)) {
-      throw new Error(evaluator.failure);
-    } else {
-      // Keep successful unlisted values for model consumers, but don't reuse
-      // a failed evaluation's cache: it may contain a coerced nested Error.
-      evaluator = new CheckedEvaluator(context);
+      continue;
     }
+    const property = `formula.${name}`;
+    if (optional.has(property)) {
+      errors ??= Object.create(null);
+      errors[property] = failure;
+    } else if (!formulaSet.required || formulaSet.required.has(property)) {
+      throw new Error(failure);
+    }
+    // Never reuse failed caches: they can contain coerced nested Errors.
+    evaluator = new CheckedEvaluator(context);
   }
-  return values;
+  return { values, errors };
 }
 
 // Preserve source values for editing and display, but compare dates by their
@@ -452,6 +460,7 @@ function evaluate(params) {
         path: params.this_file.path ?? "",
       }))
     : undefined;
+  const optional = new Set(params.optional_formulas);
   const matches = [];
   for (let index = 0; index < normalized.length; index += 1) {
     const { file, note, propertyTypes } = normalized[index];
@@ -467,13 +476,14 @@ function evaluate(params) {
     };
     try {
       if (filters.every((matches) => matches(context))) {
-        const formulaValues = evaluateFormulas(formulaSet, context);
+        const { values: formulaValues, errors } = evaluateFormulas(formulaSet, context, optional);
         matches.push({
           index,
           formulas: Object.fromEntries(Object.entries(formulaValues).map(
             ([name, value]) => [name, toPlain(value)],
           )),
           formula_links: formulaLinks(formulaValues, context),
+          formula_errors: errors,
           sort_keys: dateSortKeys(sortProperties, context, formulaValues),
         });
       }

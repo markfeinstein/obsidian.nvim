@@ -184,7 +184,7 @@ local function validate_bases(errors, opts)
   if not check(errors, "bases", bases, "table") then
     return
   end
-  fields(errors, "bases", bases, { { "date_format", "string" } })
+  fields(errors, "bases", bases, { { "date_format", "string" }, { "partial_formulas", "boolean" } })
   nested_fields(errors, "bases.inline", bases.inline, {
     { "enabled", "boolean" },
     { "debounce_ms", positive_integer, "positive integer" },

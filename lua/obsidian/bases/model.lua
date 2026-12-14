@@ -37,6 +37,7 @@ function M.identity(definition, context, backend)
     view = definition.view_name,
     view_index = definition.view_index,
     sort = context and context.sort,
+    partial_formulas = context and context.partial_formulas or nil,
     search = context and context.search,
     properties = context and context.properties,
     filter = context and context.filter,

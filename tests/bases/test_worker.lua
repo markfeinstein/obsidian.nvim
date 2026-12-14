@@ -853,4 +853,11 @@ T["queues typed row replacements against the last sent version without waiting f
   end
 end
 
+T["errors on reached references to undefined formulas, including in filters"] = function()
+  local result =
+    evaluate { rows = rows, global_filter = "formula.missing == null", view_only = true, view_properties = {} }
+  eq("unsupported", result.state)
+  eq(true, result.diagnostics[1].message:find("Unknown formula: missing", 1, true) ~= nil)
+end
+
 return T

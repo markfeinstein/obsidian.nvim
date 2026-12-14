@@ -134,19 +134,26 @@ function M.cells(view, columns, rows, groups, diagnostics, value_at, date_format
   for i, column in ipairs(columns) do
     local name = summaries[column.property]
     cells[i] = ""
+    local valid = rows
+    if name and vim.startswith(column.property, "formula.") then
+      valid = vim.tbl_filter(function(row)
+        return not (row.formula_errors and row.formula_errors[column.property])
+      end, rows)
+    end
+    local label = tostring(name) .. (#valid < #rows and " (partial)" or "")
     if type(name) == "string" and expressions and expressions[name] ~= nil then
       jobs[#jobs + 1] = {
         column = i,
-        name = name,
+        name = label,
         expression = expressions[name],
-        values = inputs(rows, column.property, value_at),
+        values = inputs(valid, column.property, value_at),
       }
     elseif name then
-      local value = aggregate(rows, column.property, name, value_at, date_format)
+      local value = aggregate(valid, column.property, name, value_at, date_format)
       if value == nil then
         diagnostics[#diagnostics + 1] = ("unsupported summary %q for %s"):format(tostring(name), column.property)
       else
-        cells[i] = name .. ": " .. tostring(value)
+        cells[i] = label .. ": " .. tostring(value)
         any = true
       end
     end

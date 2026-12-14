@@ -148,6 +148,36 @@ local function view_properties(view, result_columns, sort, filter)
   return names
 end
 
+-- Only display cells may fail independently. Saved filters are evaluated
+-- strictly in the worker before these cells. Temporary rules run here, so
+-- their dependencies (and all searched columns) must remain strict too.
+local function optional_formulas(context, view, columns, order)
+  if not context.partial_formulas or context.search then
+    return
+  end
+  local optional = {}
+  for _, column in ipairs(columns) do
+    if vim.startswith(column.property, "formula.") then
+      optional[column.property] = true
+    end
+  end
+  for _, spec in ipairs(order or {}) do
+    optional[spec.property] = nil
+  end
+  for _, rule in ipairs(context.filter and context.filter.rules or {}) do
+    optional[rule.property] = nil
+  end
+  if view.groupBy then
+    optional[view.groupBy.property] = nil
+  end
+  if view.type == "cards" and view.image then
+    optional[view.image] = nil
+  end
+  local names = vim.tbl_keys(optional)
+  table.sort(names)
+  return names
+end
+
 local function sort_value(row, property)
   if row.sort_keys and row.sort_keys[property] ~= nil then
     return row.sort_keys[property]
@@ -200,7 +230,10 @@ local function cells(row, columns, date_format)
   for _, column in ipairs(columns) do
     local value = value_at(row, column.property)
     local links = row.formula_links and row.formula_links[column.property]
-    values[#values + 1] = links and links.text or display_property(column.property, value, date_format)
+    local failure = row.formula_errors and row.formula_errors[column.property]
+    values[#values + 1] = failure and "#ERROR"
+      or links and links.text
+      or display_property(column.property, value, date_format)
   end
   return values
 end
@@ -491,6 +524,7 @@ function Query:refresh()
       sort_properties = sort,
       view_properties = view_properties(self.definition.view, result_columns, sort, self.context.filter),
       view_only = self.context.view_only,
+      optional_formulas = optional_formulas(self.context, self.definition.view, result_columns, order),
     }, function(evaluated, err)
       if self.serial ~= serial or self.request ~= request then
         return
@@ -551,6 +585,7 @@ function Query:refresh()
           matched[#matched + 1] = vim.tbl_extend("force", row, {
             formulas = match.formulas or {},
             formula_links = match.formula_links,
+            formula_errors = match.formula_errors,
             sort_keys = match.sort_keys or {},
           })
         end
@@ -577,8 +612,20 @@ function Query:refresh()
         diagnostics[#diagnostics + 1] = "kanban rendering requires a supported scalar groupBy; using table fallback"
       end
       vim.list_extend(diagnostics, limitations)
+      local failures = 0
       for _, row in ipairs(matched) do
         row.cells = row.cells or cells(row, result_columns, date_format)
+        if row.formula_errors then
+          for property, message in vim.spairs(row.formula_errors) do
+            failures = failures + 1
+            if failures <= 5 then
+              diagnostics[#diagnostics + 1] = ("%s · %s: %s"):format(row.file.path, property, message)
+            end
+          end
+        end
+      end
+      if failures > 5 then
+        diagnostics[#diagnostics + 1] = ("… %d more formula errors"):format(failures - 5)
       end
       local expressions = self.definition.raw.summaries
       local summary_cells, jobs = summary.cells(

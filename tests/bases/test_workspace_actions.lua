@@ -629,4 +629,41 @@ views:
   h.child_wait_for_buf_name(child, paths["One.md"])
 end
 
+T["isolates opt-in display errors, skips failed summary inputs and stays strict on selection"] = function()
+  child.lua [[Obsidian.opts.bases.partial_formulas = true]]
+  local paths = open {
+    ["Tasks.base"] = [[filters: 'file.ext == "md"'
+formulas:
+  score: hours.round(2)
+  double: formula.score * 2
+  ok: file.name
+summaries:
+  Total: values.sum()
+views:
+  - type: table
+    order: [formula.ok, formula.score, formula.double]
+    summaries: {formula.score: Sum, formula.double: Total}]],
+    ["A.md"] = "---\nhours: unknown\n---",
+    ["B.md"] = "---\nhours: 2\n---",
+  }
+  child.lua [[ws = require("obsidian.bases.workspace").get(0)]]
+  eq("partial", child.lua_get "ws.result.completeness")
+  eq({ "A", "#ERROR", "#ERROR" }, child.lua_get "ws.result.rows[1].cells")
+  eq({ "B", "2", "4" }, child.lua_get "ws.result.rows[2].cells")
+  eq({ "", "Sum (partial): 2", "Total (partial): 4" }, child.lua_get "ws.result.summary_cells")
+  eq(2, child.lua_get "#ws.result.diagnostics")
+  local original = vim.fn.readfile(paths["Tasks.base"])
+  for _, spec in ipairs {
+    "sort: [{property: formula.score}]",
+    "groupBy: {property: formula.double}",
+    "filters: formula.score > 0",
+  } do
+    local lines = vim.deepcopy(original)
+    table.insert(lines, "    " .. spec)
+    vim.fn.writefile(lines, paths["Tasks.base"])
+    child.type_keys "r"
+    h.child_wait(child, [[return ws.result.status == "unsupported"]])
+  end
+end
+
 return T
