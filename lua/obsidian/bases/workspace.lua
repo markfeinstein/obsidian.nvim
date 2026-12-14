@@ -230,6 +230,13 @@ local function render(state, result)
   if not vim.api.nvim_buf_is_valid(state.buf) then
     return
   end
+  -- A new definition starts a fresh query without stale rows. Keep the
+  -- previous frame for navigation, but block edits until either query settles.
+  if result.status == "refreshing" and state.result and not state.board_mode and not state.cards_mode then
+    state.result = result
+    return
+  end
+  local previous_paths = state.line_paths
   clear_image(state)
   clear_thumbnails(state)
   state.result = result
@@ -259,7 +266,7 @@ local function render(state, result)
     ("Results: %d matched · %d candidates"):format(result.matched_count, result.source_count),
     state.comparison and ("Obsidian CLI comparison: " .. state.comparison.summary)
       or "Obsidian CLI comparison: not run · C compare explicitly",
-    "Actions: <CR> open/toggle · LSP definition open row · e edit · t property type · C compare · hjkl cards · i image · I thumbnails · [g/]g groups · r refresh · q close",
+    "<CR> open/toggle · ? help · r refresh · q close",
   }
   if state.comparison and state.comparison.diagnostics then
     local local_only = state.comparison.diagnostics.only_local or {}
@@ -358,6 +365,18 @@ local function render(state, result)
 
   -- Headers, group labels, diagnostics, and list rows can also contain controls.
   lines = vim.tbl_map(layout.single_line, lines)
+  if
+    not state.board_mode
+    and not state.cards_mode
+    and vim.deep_equal(previous_paths, state.line_paths)
+    and vim.deep_equal(lines, vim.api.nvim_buf_get_lines(state.buf, 0, -1, false))
+  then
+    return
+  end
+  local cursors = {}
+  for _, win in ipairs(vim.fn.win_findbuf(state.buf)) do
+    cursors[win] = vim.api.nvim_win_get_cursor(win)
+  end
   vim.bo[state.buf].modifiable = true
   vim.bo[state.buf].readonly = false
   vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
@@ -392,12 +411,19 @@ local function render(state, result)
       math.floor(card.end_col)
     )
   end
-  for _, win in ipairs(vim.fn.win_findbuf(state.buf)) do
+  for win, cursor in pairs(cursors) do
     vim.wo[win].cursorline = true
-    if state.board_mode or state.cards_mode then
-      vim.wo[win].wrap = false
-    else
-      vim.wo[win].wrap = state.original_wrap
+    vim.wo[win].wrap = false
+    local path = previous_paths[cursor[1]]
+    local initial = cursor[1] == 1 and not next(previous_paths) and result.status == "ready"
+    if path or initial then
+      for line = 1, #lines do
+        local target = state.line_paths[line]
+        if target and (initial or target == path) then
+          vim.api.nvim_win_set_cursor(win, { line, cursor[2] })
+          break
+        end
+      end
     end
   end
   if state.thumbnails_enabled then
@@ -1272,7 +1298,7 @@ function M.open(spec, open_opts)
     buffer = buf,
     callback = function()
       vim.wo.cursorline = true
-      vim.wo.wrap = not state.board_mode and not state.cards_mode and state.original_wrap or false
+      vim.wo.wrap = false
       schedule_card_reflow(state)
       schedule_thumbnail_update(state)
     end,

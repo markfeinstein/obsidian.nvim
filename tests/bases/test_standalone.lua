@@ -51,6 +51,62 @@ return state and state.spec.path:match("Standalone%.base$") ~= nil
   eq(vim.NIL, child.lua_get [[require("obsidian.bases.workspace").get(0)]])
 end
 
+T["lands on a result in narrow windows and keeps the selected note across refreshes"] = function()
+  local files = h.child_mock_vault_contents(child, {
+    ["Notes.base"] = [[filters: 'file.ext == "md"'
+views:
+  - type: table
+    name: Notes
+    order: [file.name, file.path]
+    sort:
+      - property: file.name
+        direction: ASC
+]],
+    ["First.md"] = "body",
+    ["Second.md"] = "body",
+  })
+  child.lua [[
+Obsidian.opts.bases.standalone.auto_open = true
+vim.cmd.runtime "plugin/obsidian.lua"
+vim.cmd "set wrap columns=45 lines=16"
+]]
+  child.cmd("edit " .. vim.fn.fnameescape(files["Notes.base"]))
+  h.child_wait(
+    child,
+    [[
+state = require("obsidian.bases.workspace").get(0)
+return state and state.result and state.result.status == "ready"
+]],
+    { timeout = 5000, desc = "standalone note rows" }
+  )
+  eq(false, child.wo.wrap)
+  eq(files["First.md"], child.lua_get "state.line_paths[vim.fn.line('.')]")
+  child.type_keys "j"
+  eq(files["Second.md"], child.lua_get "state.line_paths[vim.fn.line('.')]")
+  child.lua [[tick = vim.b.changedtick; previous = state.result]]
+  child.type_keys "r"
+  h.child_wait(child, [[return state.result ~= previous and state.result.status == "ready"]], { desc = "same results" })
+  eq(true, child.lua_get "tick == vim.b.changedtick")
+  h.write("body", child.Obsidian.dir / "Before.md")
+  child.type_keys "r"
+  h.child_wait(child, [[return #state.result.rows == 3]], { desc = "new row above selection" })
+  eq(files["Second.md"], child.lua_get "state.line_paths[vim.fn.line('.')]")
+  local definition = table.concat(vim.fn.readfile(files["Notes.base"]), "\n")
+  h.write(definition:gsub("direction: ASC", "direction: DESC"), files["Notes.base"])
+  child.type_keys "r"
+  h.child_wait(
+    child,
+    [[
+return state.result.status == "ready" and state.result.rows[1].file.path == "Second.md"
+]],
+    { desc = "replaced query with reverse sort" }
+  )
+  eq(files["Second.md"], child.lua_get "state.line_paths[vim.fn.line('.')]")
+  child.type_keys "<CR>"
+  h.child_wait_for_buf_name(child, files["Second.md"])
+  eq(true, child.wo.wrap)
+end
+
 T["does not auto-open outside-vault Base files"] = function()
   local outside = vim.fn.tempname() .. ".base"
   vim.fn.writefile({ "views:", "  - type: table" }, outside)
