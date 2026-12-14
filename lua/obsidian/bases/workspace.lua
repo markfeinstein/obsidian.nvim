@@ -3,6 +3,7 @@ local buffer = require "obsidian.bases.buffer"
 local compat = require "obsidian.bases.compat"
 local compare = require "obsidian.bases.compare"
 local controls = require "obsidian.bases.controls"
+local preview = require "obsidian.bases.preview"
 local edit = require "obsidian.bases.edit"
 local images = require "obsidian.bases.images"
 local layout = require "obsidian.bases.layout"
@@ -46,6 +47,7 @@ local M = {}
 ---@field gallery_columns integer
 ---@field original_wrap boolean
 ---@field original_cursorline boolean
+---@field preview { win: integer, buf: integer, path: string }?
 ---@field image_id integer|nil
 ---@field thumbnails_enabled boolean
 ---@field thumbnails_supported boolean
@@ -250,6 +252,7 @@ local function render(state, result)
   if result.status == "ready" and result.freshness == "current" then
     state.verified = result
   end
+  preview.close(state)
   local previous_paths = state.line_paths
   clear_image(state)
   clear_thumbnails(state)
@@ -1338,6 +1341,7 @@ end
 
 local function install_actions(state)
   controls.install(state, refresh)
+  preview.install(state, cell_under_cursor)
   local opts = { buffer = state.buf, silent = true }
   for key, delta in pairs { ["+"] = 4, ["-"] = -4, ["="] = 0 } do
     vim.keymap.set("n", key, function()
@@ -1429,7 +1433,7 @@ local function install_actions(state)
   end, vim.tbl_extend("force", opts, { desc = "Bases: close workspace" }))
   vim.keymap.set("n", "?", function()
     vim.notify(
-      "Bases actions: <CR> open/toggle, v view, s sort, / search, f filter rules, c columns, +/-/= resize/reset, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
+      "Bases actions: <CR> open/toggle, v view, s sort, / search, f filter rules, c columns, +/-/= resize/reset, p note preview, LSP definition open row, e edit, t property type, C CLI compare, hjkl cards, m move card, n new note, i image, I thumbnails, [g/]g groups, r refresh, q close",
       vim.log.levels.INFO
     )
   end, vim.tbl_extend("force", opts, { desc = "Bases: show actions" }))
@@ -1605,6 +1609,7 @@ function M.close(buf)
     return
   end
   states[buf] = nil
+  preview.close(state)
   cancel_comparison(state, true)
   clear_image(state)
   clear_thumbnails(state)

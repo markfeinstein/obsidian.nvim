@@ -8,7 +8,7 @@ local function ready()
   h.child_wait(child, [[return ws.result and ws.result.status == "ready"]], { desc = "workbench result" })
 end
 
-local function open()
+local function open(first_note)
   local paths = h.child_mock_vault_contents(child, {
     ["Notes.base"] = [[filters: 'file.ext == "md"'
 formulas:
@@ -22,7 +22,7 @@ views:
     name: All
     order: [file.name]
 ]],
-    ["A.md"] = "---\nhours: 1\nstate: planned\n---\nFirst note",
+    ["A.md"] = first_note or "---\nhours: 1\nstate: planned\n---\nFirst note",
     ["B.md"] = "---\nhours: 5\nstate: active\n---\nSecond note\n[[A]]",
   })
   child.lua [[vim.cmd.runtime "plugin/obsidian.lua"]]
@@ -106,6 +106,55 @@ T["builds all or any filters on hidden fields before the saved limit"] = functio
   choose("v", "All")
   eq(2, child.lua_get "#ws.result.rows")
   eq(source, vim.fn.readfile(paths["Notes.base"]))
+end
+
+T["previews never expose frontmatter longer than the read bound"] = function()
+  open("---\n" .. string.rep("# metadata\n", 128) .. "---\nBody")
+  child.type_keys "p"
+  eq({ "(no body in first 128 lines)" }, child.lua_get "vim.api.nvim_buf_get_lines(ws.preview.buf, 0, -1, false)")
+end
+
+T["skips frontmatter with a BOM or whitespace after delimiters"] = function()
+  open "\239\187\191--- \nhours: 2\n---\t\nVisible"
+  child.type_keys "p"
+  eq("Visible", child.lua_get "vim.api.nvim_buf_get_lines(ws.preview.buf, 0, 1, false)[1]")
+end
+
+T["previews unsaved notes in place and follows the selected row"] = function()
+  local paths = open()
+  local workspace = child.api.nvim_get_current_buf()
+  child.lua(
+    [[
+    local b = vim.fn.bufadd(...)
+    vim.fn.bufload(b)
+    vim.api.nvim_buf_set_lines(b, 4, 5, false, { "Edited first note" })
+  ]],
+    { paths["A.md"] }
+  )
+  choose("v", "All")
+  local function preview(expected)
+    h.child_wait(
+      child,
+      ([[return ws.preview and vim.api.nvim_buf_get_lines(ws.preview.buf, 0, 1, false)[1] == %q]]):format(expected),
+      { desc = "preview of " .. expected }
+    )
+    eq(workspace, child.api.nvim_get_current_buf())
+    eq(false, child.lua_get "vim.bo[ws.preview.buf].modifiable")
+  end
+  child.type_keys "p"
+  preview "Edited first note"
+  child.type_keys "j"
+  preview "Second note"
+  local buf = child.lua_get "ws.preview.buf"
+  child.type_keys "p"
+  eq(false, child.api.nvim_buf_is_valid(buf))
+  child.type_keys "p"
+  preview "Second note"
+  buf = child.lua_get "ws.preview.buf"
+  child.type_keys "<CR>"
+  h.child_wait_for_buf_name(child, paths["B.md"])
+  eq(false, child.api.nvim_buf_is_valid(buf))
+  eq("First note", vim.fn.readfile(paths["A.md"])[5])
 end
 
 return T
