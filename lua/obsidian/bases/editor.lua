@@ -3,6 +3,7 @@ local M = {}
 
 local namespace = api.nvim_create_namespace "obsidian.bases.editor"
 local attached = {}
+local complete = "v:lua.require'obsidian.bases.completion'.complete"
 
 ---@param buf integer
 function M.attach(buf)
@@ -24,6 +25,24 @@ function M.attach(buf)
   end
 
   local group = api.nvim_create_augroup("obsidian.bases.editor." .. buf, { clear = true })
+  local completion_option
+  for _, option in ipairs { "omnifunc", "completefunc" } do
+    if options[option] == "" then
+      completion_option = option
+      options[option] = complete
+      api.nvim_create_autocmd("InsertEnter", {
+        buffer = buf,
+        group = group,
+        callback = function()
+          if options[option] == complete then
+            require("obsidian.bases.completion").prepare(buf)
+          end
+        end,
+      })
+      break
+    end
+  end
+
   local timer, process
   local generation = 0
   local function cancel()
@@ -71,6 +90,9 @@ function M.attach(buf)
       end
       cancel()
       attached[buf] = nil
+      if completion_option and options[completion_option] == complete then
+        options[completion_option] = ""
+      end
       vim.diagnostic.reset(namespace, buf)
       api.nvim_del_augroup_by_id(group)
     end,
