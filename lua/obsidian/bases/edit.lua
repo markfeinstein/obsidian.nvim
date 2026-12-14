@@ -285,10 +285,17 @@ end
 
 ---@param value any
 ---@param declared_type string|nil
----@return string
+---@return string?
 function M.input_default(value, declared_type)
-  if M.value_kind(value, declared_type) == "list" then
-    return type(value) == "table" and (flow_list(value) or "[]") or "[]"
+  if type(value) == "table" then
+    if not vim.islist(value) then
+      return nil
+    end
+    return flow_list(value)
+  elseif M.value_kind(value, declared_type) == "list" then
+    -- A scalar with a list hint is not an empty list. Never discard it
+    -- (or an unrepresentable value) just by accepting the prompt.
+    return flow_list { value }
   elseif value == nil or value == vim.NIL then
     return ""
   end
@@ -422,6 +429,9 @@ local function list_elements(note, property)
 end
 
 local function edit_list(bufnr, note, property, current, expected, input, before_parse)
+  if not flow_list(current) then
+    return nil, "nested or unrepresentable lists are read-only"
+  end
   if not vim.deep_equal(current, expected) then
     return nil, "the property value changed after this result was evaluated"
   end

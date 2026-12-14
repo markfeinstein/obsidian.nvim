@@ -786,4 +786,30 @@ T["refuses disk revisions when a clean buffer still contains older content"] = f
   eq(updated, vim.fn.readfile(path))
 end
 
+T["never offers or applies a lossy replacement for a nested flow list"] = function()
+  for _, source in ipairs { "[[one, two], [three]]", "[{a: one}, {b: two}]" } do
+    local lines = { "---", "items: " .. source, "---" }
+    local path = write_note("List" .. #buffers .. ".md", lines)
+    local expected = require("obsidian.yaml").loads({ lines[2] }).items
+    local buf = vim.fn.bufadd(path)
+    vim.fn.bufload(buf)
+    buffers[#buffers + 1] = buf
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    local result = edit.apply {
+      path = path,
+      property = "items",
+      revision = disk_revision(path),
+      expected = expected,
+      input = "[other]",
+    }
+    eq(nil, result)
+    eq(nil, edit.input_default(expected))
+    eq(tick, vim.api.nvim_buf_get_changedtick(buf))
+    eq(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    eq(lines, vim.fn.readfile(path))
+  end
+  eq("[original]", edit.input_default("original", "multitext"))
+  eq("[]", edit.input_default(nil, "multitext"))
+end
+
 return T

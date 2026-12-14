@@ -810,9 +810,13 @@ local function cell_under_cursor(state)
   return row, nil
 end
 
+local function editable_table(result)
+  return result and result.status == "ready" and result.freshness == "current" and result.view_type == "table"
+end
+
 local function edit_cell(state)
-  if not state.result or state.result.status ~= "ready" or state.result.freshness ~= "current" then
-    vim.notify("Bases edits require a current result", vim.log.levels.WARN)
+  if not editable_table(state.result) then
+    vim.notify("Bases edits require a current table view", vim.log.levels.WARN)
     return
   end
   local row, column = cell_under_cursor(state)
@@ -848,6 +852,11 @@ local function edit_cell(state)
     or kind == "date"
     or kind == "datetime"
   local kind_label = show_kind and (" (" .. kind .. ")") or ""
+  local default = edit.input_default(expected, column.declared_type)
+  if default == nil then
+    vim.notify("Nested or unrepresentable properties are read-only", vim.log.levels.WARN)
+    return
+  end
   local result_identity = state.result.identity
   local row_path = row.path
   local row_revision = vim.deepcopy(row.revision)
@@ -855,18 +864,13 @@ local function edit_cell(state)
   local declared_type = column.declared_type
   vim.ui.input({
     prompt = ((missing and "Add" or "Edit") .. " %s%s: "):format(column.label, kind_label),
-    default = edit.input_default(expected, declared_type),
+    default = default,
   }, function(input)
-    if input == nil or states[state.buf] ~= state then
+    if input == nil or (input == default and not missing) or states[state.buf] ~= state then
       return
     end
     local current_result = state.result
-    if
-      not current_result
-      or current_result.status ~= "ready"
-      or current_result.freshness ~= "current"
-      or current_result.identity ~= result_identity
-    then
+    if not editable_table(current_result) or current_result.identity ~= result_identity then
       vim.notify("Bases edit refused: the result changed while the prompt was open", vim.log.levels.ERROR)
       return
     end
@@ -926,8 +930,8 @@ local function edit_cell(state)
 end
 
 local function edit_property_type(state)
-  if not state.result or state.result.status ~= "ready" or state.result.freshness ~= "current" then
-    vim.notify("Property type changes require a current result", vim.log.levels.WARN)
+  if not editable_table(state.result) then
+    vim.notify("Property type changes require a current table view", vim.log.levels.WARN)
     return
   end
   local row, column = cell_under_cursor(state)
@@ -945,6 +949,7 @@ local function edit_property_type(state)
     vim.notify("Property type metadata revision is unavailable", vim.log.levels.WARN)
     return
   end
+  local selected_result = state.result
   vim.ui.select(property_types.supported_types, {
     prompt = ("Set declared type for %s%s: "):format(
       column.label,
@@ -952,6 +957,10 @@ local function edit_property_type(state)
     ),
   }, function(type_name)
     if not type_name or states[state.buf] ~= state then
+      return
+    end
+    if state.result ~= selected_result or not editable_table(state.result) then
+      vim.notify("Bases type change refused: the result changed while the prompt was open", vim.log.levels.ERROR)
       return
     end
     local result, err = property_types_edit.apply {
